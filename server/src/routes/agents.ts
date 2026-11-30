@@ -12,6 +12,8 @@ import { ingestAdhoc } from '../runner/adhoc.js'
 import { config } from '../config.js'
 import { validateUpload, safeStoredName } from '../security/upload.js'
 import { llmLimiter } from '../middleware/ratelimit.js'
+import { rejectIfModelBusy } from '../lock.js'
+import { schedulerMeta } from '../llm/scheduler.js'
 
 export const agentsRouter = Router()
 const upload = multer({
@@ -35,6 +37,7 @@ agentsRouter.get('/agents/:id', (req, res) => {
 })
 
 agentsRouter.post('/agents/:id/chat', llmLimiter, async (req, res) => {
+  if (rejectIfModelBusy(res)) return
   const hit = findAgent(req.params.id)
   if (!hit || !canReadRun(hit.run, req.clientId, req.isAdmin)) return sendError(res, 404, 'not_found', 'Agent not found')
   const message = String(req.body.message ?? '')
@@ -44,13 +47,17 @@ agentsRouter.post('/agents/:id/chat', llmLimiter, async (req, res) => {
   if (sess.messages.length > 40) sess.messages.splice(0, sess.messages.length - 40)
   const docsDir = path.join(process.cwd(), 'artifacts', hit.run.summary.id, 'docs')
   try {
-    const out = await runAgent({
-      agent: hit.agent,
-      message,
-      chunks: hit.run.chunks,
-      docsDir,
-      sessionId,
-    })
+    const { runWithLlmContext } = await import('../llm/scheduler.js')
+    const out = await runWithLlmContext({ lane: 'interactive' }, () =>
+      runAgent({
+        agent: hit.agent,
+        message,
+        chunks: hit.run.chunks,
+        docsDir,
+        sessionId,
+      }),
+    )
+    if (config.lockMode === 'smart' && schedulerMeta().busy) out.degraded = true
     res.json(out)
   } catch (e) {
     sendError(res, 500, 'chat_failed', 'Chat failed')
@@ -58,6 +65,7 @@ agentsRouter.post('/agents/:id/chat', llmLimiter, async (req, res) => {
 })
 
 agentsRouter.post('/chat/adhoc', llmLimiter, upload.fields([{ name: 'definition', maxCount: 1 }, { name: 'files[]' }]), async (req, res) => {
+  if (rejectIfModelBusy(res)) return
   try {
     const message = String(req.body.message ?? '')
     if (message.length > 2000) return sendError(res, 400, 'message_too_long', 'Message must be at most 2000 characters')

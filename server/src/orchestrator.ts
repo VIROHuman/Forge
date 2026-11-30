@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { execSync } from 'node:child_process'
 import { runDir, writeJson } from './artifacts.js'
-import { LIMITS, config } from './config.js'
+import { LIMITS, config, evalMinFor, maxItersFor } from './config.js'
 import { safeStoredName } from './security/upload.js'
 import { getRun, persistRun, putRun, setStatus, type RunRecord } from './db/store.js'
 import { BudgetExceeded, RunBudget } from './llm/budget.js'
@@ -12,117 +13,202 @@ import { generateEvalSet } from './stages/evalgen.js'
 import { buildRequirements, generateQuestions, ingestFolder } from './stages/intake.js'
 import { evalAgent } from './stages/judge.js'
 import { runJudgeCalibration } from './stages/judgeCalibration.js'
-import {
-  MAX_ITERS,
-  applyChange,
-  buildIteration,
-  proposePatches,
-  scoreResults,
-} from './stages/optimizer.js'
+import { applyChange, buildIteration, proposePatches, scoreResults } from './stages/optimizer.js'
 import { writeReport } from './stages/report.js'
 import { runTournament } from './stages/tournament.js'
+import { enqueueJob } from './jobs/queue.js'
+import { buildProgress } from './progress.js'
 import type { AgentDefinition, RunOptions } from './types.js'
 import { id } from './util/text.js'
 
-const jobs = new Map<string, Promise<void>>()
-
-export function startRunJob(runId: string, docsFolder: string) {
-  const p = executeRun(runId, docsFolder).catch((e) => console.error('[run]', runId, e))
-  jobs.set(runId, p)
-  return p
+function gitCommit() {
+  try {
+    return execSync('git rev-parse --short HEAD', { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'ignore'] })
+      .toString()
+      .trim()
+  } catch {
+    return 'unknown'
+  }
 }
 
-export async function executeRun(runId: string, docsFolder: string) {
-  const rec = getRun(runId)
-  const budget = new RunBudget(rec.options.budgetTokens, rec.options.budgetSeconds)
+function ensureAbort(rec: RunRecord) {
+  rec.abort ??= new AbortController()
+  if (rec.summary.status === 'cancelled') rec.abort.abort()
+}
+
+function throwIfCancelled(rec: RunRecord) {
+  if (rec.summary.status === 'cancelled' || rec.abort?.signal.aborted) throw new Cancelled()
+}
+
+function saveCheckpoint(rec: RunRecord) {
+  rec.checkpoint = rec.checkpoint ?? { scored: [] }
+  persistRun(rec)
+}
+
+async function writeWhateverReport(rec: RunRecord, budget: RunBudget, why: string) {
   try {
-    setStatus(runId, 'running', 'intake')
-    running(rec, 'intake', `Ingesting documents`)
-    await ingestFolder(rec, docsFolder, budget)
-    emit(rec, 'intake', `Parsed ${rec.docs.length} documents, ${rec.chunks.length} chunks.`)
+    writeReport(rec, budget, { calAccuracy: 0, uncertain: 0, degradedReason: why })
+  } catch {
+    rec.report = rec.report ?? {
+      runId: rec.summary.id,
+      markdown: `# Partial report\n\n${why}\nStage: ${rec.summary.currentStage}\n`,
+      finalScore: rec.summary.finalScore ?? 0,
+      ci95: [0, 0],
+      iterations: rec.iterations,
+      stillFailing: [],
+      judgeCalibration: { accuracy: 0, uncertainCases: 0 },
+      budget: budget.snapshot(),
+      suspicionFlags: [why],
+    }
+    writeJson(rec.summary.id, 'report.json', rec.report)
+  }
+}
 
-    running(rec, 'clarify', 'Drafting clarifying questions')
-    await generateQuestions(rec, budget)
-    if (rec.options.unattended) {
-      emit(rec, 'clarify', 'Unattended: auto-answering with labelled assumptions.', 'warn')
-      await buildRequirements(rec, { useDefaults: true }, budget)
-    } else {
-      setStatus(runId, 'awaiting_answers', 'clarify')
-      emit(rec, 'clarify', `Paused for ${rec.questions.length} questions (cap ${LIMITS.maxQuestions}).`, 'warn')
-      await waitFor(rec, 'answers')
-      if (rec.summary.status === 'cancelled') throw new Cancelled()
-      if (!rec.requirements) await buildRequirements(rec, { useDefaults: true }, budget)
+export async function executeRun(runId: string, docsFolder: string): Promise<'paused' | 'done'> {
+  const rec = getRun(runId)
+  rec.docsFolder = docsFolder
+  ensureAbort(rec)
+  rec.checkpoint = rec.checkpoint ?? { scored: [] }
+  rec.budget ??= new RunBudget(rec.options.budgetTokens, rec.options.budgetSeconds)
+  const budget = rec.budget
+  budget.resumeClock()
+  const maxIters = maxItersFor(rec.options.profile ?? 'review')
+
+  try {
+    throwIfCancelled(rec)
+    if (!rec.checkpoint.ingestDone) {
+      setStatus(runId, 'running', 'intake')
+      running(rec, 'intake', 'Ingesting documents')
+      buildProgress(rec, { currentActivity: 'Ingesting documents', stageProgress: { done: 0, total: 1, unit: 'docs' } })
+      await ingestFolder(rec, docsFolder, budget)
+      rec.checkpoint.ingestDone = true
+      saveCheckpoint(rec)
+      emit(rec, 'intake', `Parsed ${rec.docs.length} documents, ${rec.chunks.length} chunks.`, 'info', undefined, 'stage_completed')
     }
 
-    running(rec, 'requirements', 'Requirements ready')
-    if (rec.options.humanCheckpoint && !rec.options.unattended) {
-      setStatus(runId, 'awaiting_approval', 'requirements')
-      emit(rec, 'requirements', 'Human checkpoint: review requirements before generation.', 'warn')
-      await waitFor(rec, 'approval')
+    throwIfCancelled(rec)
+    if (!rec.checkpoint.questionsDone) {
+      running(rec, 'clarify', 'Drafting clarifying questions')
+      await generateQuestions(rec, budget)
+      rec.checkpoint.questionsDone = true
+      saveCheckpoint(rec)
     }
 
-    running(rec, 'groundability', 'Checking groundability')
-    const g = await assessGroundability(rec, budget)
-    emit(rec, 'groundability', g.summary, g.verdict === 'ok' ? 'info' : g.verdict === 'blocked' ? 'error' : 'warn')
-    if (g.verdict === 'blocked') {
+    if (!rec.checkpoint.requirementsDone) {
       if (rec.options.unattended) {
-        applyNarrow(rec)
-        emit(rec, 'groundability', 'Unattended: auto-narrowed scope after block.', 'warn')
+        emit(rec, 'clarify', 'Unattended: auto-answering with labelled assumptions.', 'warn')
+        await buildRequirements(rec, { useDefaults: true }, budget)
+        rec.checkpoint.requirementsDone = true
+        saveCheckpoint(rec)
+      } else if (!rec.requirements) {
+        setStatus(runId, 'awaiting_answers', 'clarify')
+        emit(rec, 'clarify', `Paused for ${rec.questions.length} questions (cap ${LIMITS.maxQuestions}).`, 'warn', undefined, 'run_status')
+        budget.pauseClock()
+        buildProgress(rec, { currentActivity: 'Waiting for answers' })
+        persistRun(rec)
+        return 'paused'
       } else {
-        setStatus(runId, 'blocked', 'groundability')
-        const action = await waitForResume(rec)
-        if (action === 'abort') {
-          setStatus(runId, 'cancelled', 'groundability')
-          return
-        }
-        applyNarrow(rec)
-        emit(rec, 'groundability', 'Scope narrowed; continuing.')
+        rec.checkpoint.requirementsDone = true
+        saveCheckpoint(rec)
       }
     }
 
-    if (rec.summary.status === 'cancelled') throw new Cancelled()
-    running(rec, 'generation', 'Generating agent definition')
-    let agent = await generateAgent(rec, budget, 1)
-    emit(rec, 'generation', `Attached tools: ${agent.tools.map((t) => t.name).join(', ') || 'none'}.`)
+    running(rec, 'requirements', 'Requirements ready')
+    if (rec.options.humanCheckpoint && !rec.options.unattended && !rec.checkpoint.approved && !rec.checkpoint.groundabilityDone) {
+      rec.checkpoint.approved = false
+      setStatus(runId, 'awaiting_approval', 'requirements')
+      emit(rec, 'requirements', 'Human checkpoint: review requirements before generation.', 'warn', undefined, 'run_status')
+      budget.pauseClock()
+      persistRun(rec)
+      return 'paused'
+    }
 
-    running(rec, 'evalgen', 'Generating eval set')
-    await generateEvalSet(rec, budget)
-    emit(rec, 'evalgen', `${rec.evals.length} validated cases.`)
+    throwIfCancelled(rec)
+    if (!rec.checkpoint.groundabilityDone) {
+      running(rec, 'groundability', 'Checking groundability')
+      const g = await assessGroundability(rec, budget)
+      emit(rec, 'groundability', g.summary, g.verdict === 'ok' ? 'info' : g.verdict === 'blocked' ? 'error' : 'warn')
+      if (g.verdict === 'blocked' && !rec.checkpoint.narrowed) {
+        if (rec.options.unattended) {
+          applyNarrow(rec)
+          rec.checkpoint.narrowed = true
+          emit(rec, 'groundability', 'Unattended: auto-narrowed scope after block.', 'warn')
+        } else {
+          setStatus(runId, 'blocked', 'groundability')
+          budget.pauseClock()
+          persistRun(rec)
+          return 'paused'
+        }
+      }
+      rec.checkpoint.groundabilityDone = true
+      saveCheckpoint(rec)
+    }
+
+    throwIfCancelled(rec)
+    if (!rec.checkpoint.generationDone) {
+      running(rec, 'generation', 'Generating agent definition')
+      await generateAgent(rec, budget, 1)
+      rec.checkpoint.generationDone = true
+      saveCheckpoint(rec)
+      emit(rec, 'generation', `Attached tools: ${rec.agents.at(-1)!.tools.map((t) => t.name).join(', ') || 'none'}.`)
+    }
+
+    let agent = rec.agents.at(-1)!
+    throwIfCancelled(rec)
+    if (!rec.checkpoint.evalgenDone) {
+      running(rec, 'evalgen', 'Generating eval set')
+      await generateEvalSet(rec, budget)
+      rec.checkpoint.evalgenDone = true
+      saveCheckpoint(rec)
+      emit(rec, 'evalgen', `${rec.evals.length} validated cases (min ${evalMinFor(rec.options.profile ?? 'review')}).`)
+    }
 
     let tournament
-    if (rec.options.tournament) {
+    if (rec.options.tournament && !rec.checkpoint.tournamentDone) {
       const t = await runTournament(rec, agent, budget, path.join(runDir(runId), 'docs'))
       agent = t.agent
       tournament = t.tournament
       rec.agents[rec.agents.length - 1] = agent
       writeJson(runId, 'agent.v1.json', agent)
+      rec.checkpoint.tournamentDone = true
+      saveCheckpoint(rec)
     }
 
     const cal = runJudgeCalibration(rec)
     if (cal.warn) emit(rec, 'baseline', `Judge calibration ${cal.accuracy} is below threshold.`, 'warn')
 
     const docsDir = path.join(runDir(runId), 'docs')
-    running(rec, 'baseline', 'Scoring baseline')
-    const t0 = Date.now()
-    const tokensBefore = budget.tokens
-    const results = await evalAgent(rec, agent, 0, budget, docsDir)
-    rec.results.push(...results)
-    writeJson(runId, 'case_results/iter-0.jsonl', results)
-    const scored0 = scoreResults(results, rec.evals)
-    rec.iterations.push(
-      buildIteration(0, 'baseline', null, scored0, [], [], budget.tokens - tokensBefore, Date.now() - t0, 'Baseline'),
-    )
-    writeJson(runId, 'iterations/iter-0(baseline).json', rec.iterations[0])
-    rec.summary.baselineScore = scored0.overall
-    emit(
-      rec,
-      'baseline',
-      `Baseline ${(scored0.overall * 100).toFixed(1)}% (dev ${(scored0.dev * 100).toFixed(1)}%, holdout ${(scored0.holdout * 100).toFixed(1)}%).`,
-    )
+    if (!rec.checkpoint.baselineDone) {
+      running(rec, 'baseline', 'Scoring baseline')
+      const t0 = Date.now()
+      const tokensBefore = budget.tokens
+      const results = await evalAgent(rec, agent, 0, budget, docsDir)
+      rec.results = rec.results.filter((r) => r.iteration !== 0).concat(results)
+      writeJson(runId, 'case_results/iter-0.jsonl', results)
+      const scored0 = scoreResults(results, rec.evals)
+      rec.iterations = rec.iterations.filter((i) => i.n !== 0)
+      rec.iterations.unshift(
+        buildIteration(0, 'baseline', null, scored0, [], [], budget.tokens - tokensBefore, Date.now() - t0, 'Baseline'),
+      )
+      writeJson(runId, 'iterations/iter-0(baseline).json', rec.iterations[0])
+      rec.summary.baselineScore = scored0.overall
+      rec.checkpoint.baselineDone = true
+      rec.checkpoint.iterationN = 0
+      saveCheckpoint(rec)
+      emit(
+        rec,
+        'baseline',
+        `Baseline ${(scored0.overall * 100).toFixed(1)}% (dev ${(scored0.dev * 100).toFixed(1)}%, holdout ${(scored0.holdout * 100).toFixed(1)}%).`,
+        'info',
+        undefined,
+        'stage_completed',
+      )
+    }
 
-    let current = agent
-    for (let n = 1; n <= MAX_ITERS; n++) {
-      if (rec.summary.status === 'cancelled') throw new Cancelled()
+    let current = rec.agents.at(-1)!
+    for (let n = 1; n <= maxIters; n++) {
+      throwIfCancelled(rec)
+      if ((rec.checkpoint.iterationN ?? 0) >= n) continue
       running(rec, 'iteration', `Optimizer iteration ${n}`)
       const last = rec.results.filter((r) => r.iteration === n - 1)
       const failed = rec.evals
@@ -131,19 +217,28 @@ export async function executeRun(runId: string, docsFolder: string) {
         .filter((x) => x.r && !x.r.pass)
       if (!failed.length) {
         emit(rec, 'iteration', 'No dev failures; stopping.')
+        rec.checkpoint.iterationN = maxIters
+        saveCheckpoint(rec)
         break
       }
       const startTok = budget.tokens
       const startT = Date.now()
-      const patches = await proposePatches(rec, current, failed, budget)
+      let patches
+      try {
+        patches = await proposePatches(rec, current, failed, budget)
+      } catch {
+        patches = []
+      }
       if (!patches.length) {
-        emit(rec, 'iteration', 'No valid patch (anti-overfit or empty). Stopping.', 'warn')
+        emit(rec, 'iteration', 'No valid patch after attempts. Stopping.', 'warn')
+        rec.checkpoint.iterationN = maxIters
+        saveCheckpoint(rec)
         break
       }
       let next: AgentDefinition = current
       for (const ch of patches) next = applyChange(next, ch)
       const newResults = await evalAgent(rec, next, n, budget, docsDir)
-      rec.results.push(...newResults)
+      rec.results = rec.results.filter((r) => r.iteration !== n).concat(newResults)
       writeJson(runId, `case_results/iter-${n}.jsonl`, newResults)
       const scored = scoreResults(newResults, rec.evals)
       const prevHold = rec.iterations.at(-1)!.holdoutScore
@@ -170,10 +265,11 @@ export async function executeRun(runId: string, docsFolder: string) {
             'Stopped: iteration no longer paying for itself.',
           ),
         )
-        writeJson(runId, `iterations/iter-${n}.json`, rec.iterations.at(-1))
         emit(rec, 'iteration', 'Early stop: gain below epsilon.', 'warn')
         budget.stoppedEarly = true
         budget.reason = 'iteration no longer paying for itself'
+        rec.checkpoint.iterationN = maxIters
+        saveCheckpoint(rec)
         break
       }
       if (accept) {
@@ -200,58 +296,77 @@ export async function executeRun(runId: string, docsFolder: string) {
         )
         emit(rec, 'iteration', `Iteration ${n} reverted.`, 'warn')
       }
-      writeJson(runId, `iterations/iter-${n}.json`, rec.iterations.at(-1))
+      rec.checkpoint.iterationN = n
+      saveCheckpoint(rec)
     }
 
+    throwIfCancelled(rec)
     running(rec, 'report', 'Writing report')
     const uncertain = rec.results.filter((r) => r.iteration === rec.iterations.at(-1)?.n && r.judgeUncertain).length
     writeReport(rec, budget, { tournament, calAccuracy: cal.accuracy, uncertain })
+    rec.checkpoint.reportDone = true
     setStatus(runId, 'completed', 'report')
-    emit(rec, 'report', `Completed. Final score ${((rec.summary.finalScore ?? 0) * 100).toFixed(1)}%.`)
+    buildProgress(rec, { currentActivity: 'Completed', stageProgress: { done: 1, total: 1, unit: 'steps' } })
+    emit(rec, 'report', `Completed. Final score ${((rec.summary.finalScore ?? 0) * 100).toFixed(1)}%.`, 'info', undefined, 'run_status')
     persistRun(rec)
+    return 'done'
   } catch (e) {
     if (e instanceof Cancelled) {
       setStatus(runId, 'cancelled', rec.summary.currentStage)
       emit(rec, rec.summary.currentStage, 'Cancelled.', 'warn')
-      return
+      await writeWhateverReport(rec, budget, `Cancelled at ${rec.summary.currentStage}. Partial artifacts kept.`)
+      persistRun(rec)
+      return 'done'
     }
     if (e instanceof BudgetExceeded) {
       emit(rec, rec.summary.currentStage, e.message, 'warn')
-      try {
-        writeReport(rec, budget, { calAccuracy: 0, uncertain: 0 })
-      } catch {
-        /* ignore */
-      }
+      await writeWhateverReport(rec, budget, e.message)
       setStatus(runId, 'completed', 'report')
       emit(rec, 'report', 'Stopped on budget; partial report written.', 'warn')
-      return
+      persistRun(rec)
+      return 'done'
     }
     const msg = e instanceof Error ? e.message : String(e)
+    await writeWhateverReport(rec, budget, `Failed at ${rec.summary.currentStage}: ${msg}`)
     setStatus(runId, 'failed', rec.summary.currentStage)
     emit(rec, rec.summary.currentStage, msg, 'error')
+    persistRun(rec)
+    return 'done'
   }
 }
 
-function waitFor(rec: RunRecord, kind: 'answers' | 'approval') {
-  return new Promise<void>((resolve) => {
-    rec.waiters[kind] = resolve
-  })
-}
-
-function waitForResume(rec: RunRecord) {
-  return new Promise<'narrow' | 'abort'>((resolve) => {
-    rec.waiters.resume = resolve
-  })
+export async function resumeRun(runId: string, priority = 10) {
+  const rec = getRun(runId)
+  rec.budget?.resumeClock()
+  rec.abort = new AbortController()
+  if (['awaiting_answers', 'awaiting_approval', 'blocked', 'queued', 'failed'].includes(rec.summary.status) || rec.summary.status === 'running') {
+    if (rec.summary.status !== 'running') setStatus(runId, 'queued', rec.summary.currentStage)
+  }
+  await enqueueJob({ runId, kind: 'resume', priority, clientId: rec.clientId, stage: rec.summary.currentStage })
+  void import('./jobs/worker.js').then((m) => m.startWorker())
 }
 
 export function resumeAnswers(runId: string) {
-  getRun(runId).waiters.answers?.()
+  getRun(runId).checkpoint = { ...(getRun(runId).checkpoint ?? { scored: [] }), requirementsDone: true }
+  void resumeRun(runId, 20)
 }
 export function resumeApproval(runId: string) {
-  getRun(runId).waiters.approval?.()
+  const rec = getRun(runId)
+  rec.checkpoint = { ...(rec.checkpoint ?? { scored: [] }), approved: true }
+  persistRun(rec)
+  void resumeRun(runId, 20)
 }
 export function resumeBlocked(runId: string, action: 'narrow' | 'abort') {
-  getRun(runId).waiters.resume?.(action)
+  const rec = getRun(runId)
+  if (action === 'abort') {
+    rec.abort?.abort()
+    setStatus(runId, 'cancelled', 'groundability')
+    return
+  }
+  applyNarrow(rec)
+  rec.checkpoint = { ...(rec.checkpoint ?? { scored: [] }), narrowed: true, groundabilityDone: true }
+  persistRun(rec)
+  void resumeRun(runId, 20)
 }
 
 export function createQueuedRun(opts: {
@@ -261,13 +376,18 @@ export function createQueuedRun(opts: {
   options: RunOptions
   isDemo?: boolean
   clientId?: string
+  priority?: number
+  kind?: 'run' | 'regression'
 }) {
   const runId = id('run')
   const dir = runDir(runId)
   const docs = path.join(dir, 'docs')
+  fs.mkdirSync(docs, { recursive: true })
   for (const f of opts.files) {
     const stored = safeStoredName(f.originalname)
-    fs.writeFileSync(path.join(docs, stored), f.buffer)
+    const dest = path.join(docs, stored)
+    fs.mkdirSync(path.dirname(dest), { recursive: true })
+    fs.writeFileSync(dest, f.buffer)
   }
   const rec: RunRecord = {
     clientId: opts.clientId,
@@ -294,8 +414,32 @@ export function createQueuedRun(opts: {
     iterations: [],
     events: [],
     waiters: {},
+    checkpoint: { scored: [] },
+    abort: new AbortController(),
+    ingestionWarnings: [],
+    runConfig: {
+      profile: opts.options.profile ?? 'review',
+      seeds: 0,
+      temperatures: { judge: 0, classifier: 0 },
+      models: { gen: config.genModel, judge: config.judgeModel, embed: config.embedModel },
+      limits: {
+        llmConcurrency: config.llmConcurrency,
+        evalConcurrency: config.evalConcurrency,
+        lockMode: config.lockMode,
+      },
+      gitCommit: gitCommit(),
+      env: { maxBudgetTokens: config.maxBudgetTokens, maxBudgetSeconds: config.maxBudgetSeconds },
+    },
   }
+  writeJson(runId, 'run_config.json', rec.runConfig)
   putRun(rec)
-  startRunJob(runId, docs)
+  buildProgress(rec, { currentActivity: 'Queued', stageProgress: { done: 0, total: 1, unit: 'steps' } })
+  void enqueueJob({
+    runId,
+    kind: opts.kind ?? 'run',
+    priority: opts.priority ?? 0,
+    clientId: opts.clientId,
+  })
+  void import('./jobs/worker.js').then((m) => m.startWorker())
   return runId
 }

@@ -11,6 +11,7 @@ import { useCallback, useState } from 'react'
 import { useDropzone } from 'react-dropzone'
 import { useNavigate } from 'react-router-dom'
 import { notify } from '@/lib/notify'
+import { lockTooltip, useSystemStatus } from '@/hooks/useSystemStatus'
 
 const EXAMPLES = [
   {
@@ -39,12 +40,15 @@ export function NewRunPage() {
   const [brief, setBrief] = useState('')
   const [files, setFiles] = useState<File[]>([])
   const [busy, setBusy] = useState(false)
+  const sys = useSystemStatus()
+  const lockHint = lockTooltip(sys.data)
   const [options, setOptions] = useState<RunOptions>({
     unattended: false,
     humanCheckpoint: true,
     tournament: false,
     budgetTokens: 120000,
     budgetSeconds: 600,
+    profile: 'review',
   })
 
   const onDrop = useCallback((accepted: File[]) => {
@@ -77,8 +81,11 @@ export function NewRunPage() {
     }
     setBusy(true)
     try {
+      if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+        void Notification.requestPermission()
+      }
       const { runId } = await api().createRun(brief.trim(), files, options)
-      notify.success('Run queued.')
+      notify.success(lockHint ? 'Added to queue. Runs continue in the background.' : 'Run queued.')
       nav(`/app/runs/${runId}`)
     } catch (e) {
       notify.error(e, 'Could not start run')
@@ -266,8 +273,8 @@ export function NewRunPage() {
             Continue
           </Button>
         ) : (
-          <Button size="lg" disabled={!valid || busy} onClick={forge} data-testid="forge-agent">
-            {busy ? 'Starting…' : 'Forge agent'}
+          <Button size="lg" disabled={!valid || busy} onClick={forge} data-testid="forge-agent" title={lockHint ?? undefined}>
+            {busy ? 'Starting…' : lockHint ? 'Add to queue' : 'Forge agent'}
           </Button>
         )}
       </div>

@@ -33,6 +33,8 @@ export interface RunSummary {
 }
 
 export interface RunEvent {
+  id?: number
+  type?: string
   ts: string
   stage: Stage
   level: 'info' | 'warn' | 'error'
@@ -41,10 +43,41 @@ export interface RunEvent {
   data?: any
 }
 
+export interface RunProgress {
+  runId: string
+  status: RunStatus
+  stage: Stage
+  stageLabel: string
+  stageProgress: { done: number; total: number; unit: 'docs' | 'chunks' | 'topics' | 'cases' | 'steps' }
+  overallPct: number
+  elapsedSeconds: number
+  etaSeconds: number | null
+  currentActivity: string
+  queuePosition: number | null
+  paused: { reason: 'awaiting_answers' | 'awaiting_approval' | 'blocked' } | null
+  liveTally?: { pass: number; fail: number; uncertain: number }
+}
+
+export interface SystemStatus {
+  lockMode: 'strict' | 'smart'
+  llm: {
+    busy: boolean
+    activeRunId: string | null
+    activeRunName: string | null
+    stage?: string
+    pct?: number
+  }
+  queue: { runId: string; name: string; position: number }[]
+  limits: { maxQueuePerClient: number; maxQueueGlobal: number; evalConcurrency: number }
+  health: { db: boolean; llm: boolean; models: { gen: boolean; judge: boolean; embed: boolean } }
+}
+
 export interface DocInfo {
   id: string
   filename: string
-  type: 'pdf' | 'csv' | 'txt' | 'md' | 'docx'
+  type: 'pdf' | 'csv' | 'txt' | 'md' | 'docx' | 'html' | 'json' | 'xlsx'
+  warnings?: string[]
+  unreadable?: boolean
   pages?: number
   chunks: number
   summary: string
@@ -123,6 +156,7 @@ export interface EvalCase {
     tool?: string
   }
   generationPromptId: string
+  coversRequirement?: string[]
 }
 
 export interface CaseResult {
@@ -144,6 +178,10 @@ export interface CaseResult {
   failureCategory?: 'retrieval_miss' | 'prompt_defect' | 'hallucination' | 'wrong_refusal'
   judgeNotes: string
   judgeUncertain: boolean
+  oracleProbe?: 'pass' | 'fail' | null
+  closedBookProbe?: 'pass' | 'fail' | null
+  leaky?: boolean
+  scoringMode?: 'llm' | 'deterministic_only'
 }
 
 export interface Change {
@@ -183,6 +221,14 @@ export interface Report {
   tournament?: { candidates: { name: string; score: number }[]; winner: string }
   humanBaseline?: { humanScore: number; factoryScore: number; notes: string }
   suspicionFlags: string[]
+  coverage?: {
+    topics: { topic: string; cases: number; passRate: number }[]
+    refusals: { item: string; cases: number; passRate: number }[]
+    docs: { doc: string; cases: number; passRate: number }[]
+  }
+  ingestionWarnings?: string[]
+  nextSteps?: string[]
+  runConfig?: object
 }
 
 export interface ChatResponse {
@@ -192,6 +238,7 @@ export interface ChatResponse {
   refusalReason?: string
   citations: { source: string; quote: string }[]
   confidence?: number
+  degraded?: boolean
   trace: {
     retrieved: { doc: string; chunkId: string; score: number; text: string }[]
     toolCalls: { tool: string; args: any; result: any }[]
@@ -223,6 +270,7 @@ export interface RunOptions {
   tournament: boolean
   budgetTokens: number
   budgetSeconds: number
+  profile?: 'quick' | 'review' | 'full'
 }
 
 export interface AnswerPayload {

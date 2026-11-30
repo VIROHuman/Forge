@@ -39,6 +39,12 @@ export function OverviewTab({
                 {d.chunks} chunks{d.pages ? ` · ${d.pages} pages` : ''}
               </span>
               <p className="w-full text-xs text-muted-foreground">{d.summary}</p>
+              {d.unreadable ? <Badge tone="outline">unreadable</Badge> : null}
+              {d.warnings?.map((w) => (
+                <p key={w} className="w-full text-xs text-warning">
+                  {w}
+                </p>
+              ))}
             </div>
           ))}
         </CardContent>

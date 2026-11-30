@@ -13,7 +13,10 @@ export interface LlmResult {
 }
 
 export interface LlmClient {
-  chat(messages: ChatMessage[], opts?: { model?: string; temperature?: number; json?: boolean }): Promise<LlmResult>
+  chat(
+    messages: ChatMessage[],
+    opts?: { model?: string; temperature?: number; json?: boolean; signal?: AbortSignal },
+  ): Promise<LlmResult>
   embed(texts: string[]): Promise<number[][]>
 }
 
@@ -52,6 +55,7 @@ export function createLiveClient(): LlmClient {
       const res = await fetch(`${apiRoot()}/models/${encodeURIComponent(model)}:generateContent`, {
         method: 'POST',
         headers: geminiHeaders(),
+        signal: opts.signal,
         body: JSON.stringify({
           systemInstruction: system ? { parts: [{ text: system }] } : undefined,
           contents,

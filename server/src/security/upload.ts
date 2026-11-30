@@ -5,9 +5,14 @@ import { config } from '../config.js'
 const EXT = new Set(['.pdf', '.csv', '.txt', '.md', '.docx'])
 
 export function safeStoredName(original: string) {
-  const base = path.basename(original).replace(/[^A-Za-z0-9._-]/g, '_')
-  const ext = path.extname(base).toLowerCase()
-  const stem = path.basename(base, ext).slice(0, 80) || 'file'
+  const leaf = original.replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? 'file'
+  const base = leaf.replace(/[^A-Za-z0-9._-]/g, '_')
+  const ext = path.posix.extname(base).toLowerCase()
+  const stem = path.posix
+    .basename(base, ext)
+    .replace(/^\.+/, '')
+    .replace(/\.\./g, '_')
+    .slice(0, 80) || 'file'
   return `${nanoid(12)}-${stem}${EXT.has(ext) ? ext : '.bin'}`
 }
 

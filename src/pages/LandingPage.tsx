@@ -1,5 +1,4 @@
 import { GradientText } from '@/components/kit/GradientText'
-import { Marquee } from '@/components/kit/Marquee'
 import { Reveal } from '@/components/kit/Reveal'
 import { SectionHeader } from '@/components/kit/SectionHeader'
 import { SpotlightCard } from '@/components/kit/SpotlightCard'
@@ -25,8 +24,8 @@ export function LandingPage() {
   const reduce = prefersReducedMotion()
 
   return (
-    <div className="relative min-h-svh overflow-x-hidden">
-      <div className="pointer-events-none absolute inset-0 -z-10">
+    <div className="relative min-h-svh">
+      <div className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(99,102,241,0.22),transparent_55%)]" />
         <div className="absolute inset-0 opacity-[0.07] [background-image:linear-gradient(to_right,rgba(255,255,255,.12)_1px,transparent_1px),linear-gradient(to_bottom,rgba(255,255,255,.12)_1px,transparent_1px)] [background-size:56px_56px]" />
         {!reduce ? <div className="aurora" /> : null}
@@ -84,11 +83,9 @@ export function LandingPage() {
         </SpotlightCard>
       </section>
 
-      <Marquee items={['Grounded', '·', 'Tested', '·', 'Honest', '·', 'No guessed facts', '·', 'Citations required', '·']} />
-
       <section id="how" className="mx-auto max-w-6xl px-4 py-20">
         <Reveal>
-          <SectionHeader kicker="How it works" title="Nine stages. None of them are a chatbot skin." body="Every step is logged, resumable, and visible in the control room." />
+          <SectionHeader kicker="How it works" title="A factory pipeline. None of it is a chatbot skin." body="Every step is logged, resumable, and visible in the control room." />
         </Reveal>
         <Reveal delay={0.1} className="mt-10">
           <Pipeline />
@@ -128,16 +125,16 @@ export function LandingPage() {
         </div>
       </section>
 
-      <section className="mx-auto max-w-6xl px-4 py-20">
-        <div className="rounded-[20px] border border-indigo-400/20 bg-gradient-to-br from-indigo-500/15 via-violet-500/10 to-cyan-400/10 p-10 text-center">
+      <section className="mx-auto max-w-6xl px-4 pb-8 pt-8">
+        <div className="rounded-[20px] border border-indigo-400/20 bg-gradient-to-br from-indigo-500/15 via-violet-500/10 to-cyan-400/10 px-8 py-8 text-center">
           <h2 className="font-display text-3xl">Bring a brief. Leave with evidence.</h2>
-          <Button className="mt-6" size="lg" asChild>
+          <Button className="mt-5" size="lg" asChild>
             <Link to="/app">Enter workspace</Link>
           </Button>
         </div>
       </section>
 
-      <footer className="border-t border-border/60 py-8 text-center text-xs text-muted-foreground">
+      <footer className="border-t border-border/60 py-4 text-center text-xs text-muted-foreground">
         ForgeAI · anonymous workspace identity · no login yet
       </footer>
     </div>

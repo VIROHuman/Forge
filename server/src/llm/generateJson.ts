@@ -5,6 +5,7 @@ import { config } from '../config.js'
 import type { Stage } from '../types.js'
 import { extractFirstJson } from './extractJson.js'
 import { createLiveClient, type ChatMessage, type LlmClient } from './client.js'
+import { wrapScheduled } from './scheduler.js'
 import { BudgetExceeded, type RunBudget } from './budget.js'
 
 export interface CallLog {
@@ -22,12 +23,12 @@ let client: LlmClient | undefined
 const logs = new Map<string, CallLog[]>()
 
 export function getLlm(): LlmClient {
-  if (!client) client = createLiveClient()
+  if (!client) client = wrapScheduled(createLiveClient())
   return client
 }
 
 export function setLlm(c: LlmClient) {
-  client = c
+  client = wrapScheduled(c)
 }
 
 export function resetLlm() {

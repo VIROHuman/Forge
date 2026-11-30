@@ -1,5 +1,5 @@
 import { addEvent, persistRun, setStatus, type RunRecord } from './db/store.js'
-import type { Stage } from './types.js'
+import type { RunEvent, Stage } from './types.js'
 
 export function emit(
   rec: RunRecord,
@@ -7,9 +7,10 @@ export function emit(
   message: string,
   level: 'info' | 'warn' | 'error' = 'info',
   data?: unknown,
+  type: RunEvent['type'] = 'log',
 ) {
   const outcome = level === 'error' ? 'fail' : level === 'warn' ? 'fail' : 'pass'
-  addEvent(rec.summary.id, { ts: new Date().toISOString(), stage, level, message, data, outcome })
+  addEvent(rec.summary.id, { ts: new Date().toISOString(), stage, level, message, data, outcome, type })
   persistRun(rec)
 }
 

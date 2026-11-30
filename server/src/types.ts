@@ -110,6 +110,7 @@ export const EvalCaseSchema = z.object({
     tool: z.string().optional(),
   }),
   generationPromptId: z.string(),
+  coversRequirement: z.array(z.string()).optional(),
 })
 export type EvalCase = z.infer<typeof EvalCaseSchema>
 
@@ -132,6 +133,10 @@ export const CaseResultSchema = z.object({
   failureCategory: z.enum(['retrieval_miss', 'prompt_defect', 'hallucination', 'wrong_refusal']).optional(),
   judgeNotes: z.string(),
   judgeUncertain: z.boolean(),
+  oracleProbe: z.enum(['pass', 'fail']).nullable().optional(),
+  closedBookProbe: z.enum(['pass', 'fail']).nullable().optional(),
+  leaky: z.boolean().optional(),
+  scoringMode: z.enum(['llm', 'deterministic_only']).optional(),
 })
 export type CaseResult = z.infer<typeof CaseResultSchema>
 
@@ -190,6 +195,16 @@ export const ReportSchema = z.object({
     })
     .optional(),
   suspicionFlags: z.array(z.string()),
+  coverage: z
+    .object({
+      topics: z.array(z.object({ topic: z.string(), cases: z.number(), passRate: z.number() })),
+      refusals: z.array(z.object({ item: z.string(), cases: z.number(), passRate: z.number() })),
+      docs: z.array(z.object({ doc: z.string(), cases: z.number(), passRate: z.number() })),
+    })
+    .optional(),
+  ingestionWarnings: z.array(z.string()).optional(),
+  nextSteps: z.array(z.string()).optional(),
+  runConfig: z.record(z.string(), z.any()).optional(),
 })
 export type Report = z.infer<typeof ReportSchema>
 
@@ -210,6 +225,7 @@ export const RunOptionsSchema = z.object({
   tournament: z.boolean().default(true),
   budgetTokens: z.number().default(120000),
   budgetSeconds: z.number().default(900),
+  profile: z.enum(['quick', 'review', 'full']).default('review'),
 })
 export type RunOptions = z.infer<typeof RunOptionsSchema>
 
@@ -227,6 +243,8 @@ export interface RunSummary {
 }
 
 export interface RunEvent {
+  id?: number
+  type?: 'log' | 'run_status' | 'stage_started' | 'stage_progress' | 'stage_completed' | 'queue_updated' | 'lock_changed'
   ts: string
   stage: Stage
   level: 'info' | 'warn' | 'error'
@@ -235,14 +253,62 @@ export interface RunEvent {
   data?: unknown
 }
 
+export interface RunProgress {
+  runId: string
+  status: RunStatus
+  stage: Stage
+  stageLabel: string
+  stageProgress: { done: number; total: number; unit: 'docs' | 'chunks' | 'topics' | 'cases' | 'steps' }
+  overallPct: number
+  elapsedSeconds: number
+  etaSeconds: number | null
+  currentActivity: string
+  queuePosition: number | null
+  paused: { reason: 'awaiting_answers' | 'awaiting_approval' | 'blocked' } | null
+  liveTally?: { pass: number; fail: number; uncertain: number }
+}
+
+export interface SystemStatus {
+  lockMode: 'strict' | 'smart'
+  llm: {
+    busy: boolean
+    activeRunId: string | null
+    activeRunName: string | null
+    stage?: string
+    pct?: number
+  }
+  queue: { runId: string; name: string; position: number }[]
+  limits: { maxQueuePerClient: number; maxQueueGlobal: number; evalConcurrency: number }
+  health: { db: boolean; llm: boolean; models: { gen: boolean; judge: boolean; embed: boolean } }
+}
+
+export interface RunCheckpoint {
+  ingestDone?: boolean
+  questionsDone?: boolean
+  requirementsDone?: boolean
+  groundabilityDone?: boolean
+  narrowed?: boolean
+  generationDone?: boolean
+  evalgenDone?: boolean
+  tournamentDone?: boolean
+  baselineDone?: boolean
+  iterationN?: number
+  reportDone?: boolean
+  scored: string[]
+  approved?: boolean
+}
+
 export interface DocInfo {
   id: string
   filename: string
-  type: 'pdf' | 'csv' | 'txt' | 'md' | 'docx'
+  type: 'pdf' | 'csv' | 'txt' | 'md' | 'docx' | 'html' | 'json' | 'xlsx'
   pages?: number
   chunks: number
   summary: string
   topics: string[]
+  warnings?: string[]
+  unreadable?: boolean
+  language?: string
 }
 
 export interface DocProfile extends DocInfo {
@@ -271,6 +337,7 @@ export interface ChatResponse {
   refusalReason?: string
   citations: { source: string; quote: string }[]
   confidence?: number
+  degraded?: boolean
   trace: {
     retrieved: { doc: string; chunkId: string; score: number; text: string }[]
     toolCalls: { tool: string; args: unknown; result: unknown }[]

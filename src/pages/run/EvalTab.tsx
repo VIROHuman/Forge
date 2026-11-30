@@ -28,6 +28,7 @@ export function EvalTab({ runId }: { runId: string }) {
     queryFn: () => api().getResults(runId, iter),
     retry: false,
   })
+  const report = useQuery({ queryKey: ['report', runId], queryFn: () => api().getReport(runId), retry: false })
 
   const byCase = useMemo(() => {
     const m = new Map<string, CaseResult>()
@@ -57,6 +58,16 @@ export function EvalTab({ runId }: { runId: string }) {
         <span>edge {counts.edge}</span>
         <span>dev {counts.dev} / holdout {counts.holdout}</span>
       </div>
+      {report.data?.coverage ? (
+        <div className="rounded-md border border-border p-3 text-xs" data-testid="coverage-matrix">
+          <p className="mb-1 font-medium">Requirement coverage</p>
+          {report.data.coverage.topics.map((t) => (
+            <p key={t.topic}>
+              {t.topic}: {t.cases} cases · {(t.passRate * 100).toFixed(0)}%{t.cases === 0 ? ' · gap' : ''}
+            </p>
+          ))}
+        </div>
+      ) : null}
       <div className="flex flex-wrap gap-2">
         <Input className="max-w-xs" placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} data-testid="eval-search" />
         <select className="h-9 rounded-md border border-border bg-card px-2 text-sm" value={category} onChange={(e) => setCategory(e.target.value)} data-testid="eval-category">

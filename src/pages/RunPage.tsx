@@ -3,6 +3,7 @@ import { ChatPanel } from '@/components/chat/ChatPanel'
 import { StatusBadge } from '@/components/status/StatusBadge'
 import { ErrorState } from '@/components/status/EmptyState'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -19,7 +20,7 @@ import { ReportTab } from '@/pages/run/ReportTab'
 import { RequirementsTab } from '@/pages/run/RequirementsTab'
 import { StageStepper } from '@/pages/run/StageStepper'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { notify } from '@/lib/notify'
 
@@ -53,13 +54,53 @@ export function RunPage() {
   })
   const agents = useQuery({ queryKey: ['agents'], queryFn: () => api().listAgents() })
   const { events, paused, setPaused, connected } = useRunEvents(id)
+  const progress = useQuery({
+    queryKey: ['progress', id],
+    queryFn: () => api().getProgress(id),
+    refetchInterval: 2000,
+  })
   const [tab, setTab] = useState('overview')
   const [now, setNow] = useState(Date.now())
+  const [confirmCancel, setConfirmCancel] = useState(false)
+  const p = progress.data
+  const lastStatus = useRef<string | undefined>(undefined)
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(t)
   }, [])
+
+  useEffect(() => {
+    if (p?.overallPct != null && (summaryLive(run.data?.summary.status))) {
+      document.title = `(${Math.round(p.overallPct)}%) ForgeAI`
+    } else document.title = 'ForgeAI'
+    return () => {
+      document.title = 'ForgeAI'
+    }
+  }, [p?.overallPct, run.data?.summary.status])
+
+  useEffect(() => {
+    const s = run.data?.summary.status
+    if (!s || lastStatus.current === s) return
+    lastStatus.current = s
+    const attention =
+      s === 'completed' || s === 'failed' || s === 'awaiting_answers' || s === 'awaiting_approval' || s === 'blocked'
+    if (!attention) return
+    const msg =
+      s === 'awaiting_answers'
+        ? 'Run needs answers'
+        : s === 'awaiting_approval'
+          ? 'Run needs approval'
+          : s === 'blocked'
+            ? 'Groundability guard blocked the run'
+            : s === 'failed'
+              ? 'Run failed'
+              : 'Run completed'
+    notify.info(msg)
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      new Notification('ForgeAI', { body: msg })
+    }
+  }, [run.data?.summary.status])
 
   if (run.isLoading) {
     return (
@@ -88,12 +129,17 @@ export function RunPage() {
   async function cancel() {
     try {
       await api().cancelRun(id)
-      notify.info('Cancel requested.')
+      notify.info('Cancel requested. Partial results will be kept.')
+      setConfirmCancel(false)
       qc.invalidateQueries({ queryKey: ['run', id] })
     } catch (e) {
       notify.error(e, 'Could not cancel')
     }
   }
+
+function summaryLive(s?: string) {
+  return s === 'running' || s === 'queued'
+}
 
   async function downloadZip() {
     try {
@@ -124,12 +170,36 @@ export function RunPage() {
           </div>
           <p className="text-sm text-muted-foreground">
             {STAGE_LABEL[summary.currentStage]} · elapsed {elapsed(summary.createdAt, now)}
+            {p?.etaSeconds != null ? ` · ETA ${Math.round(p.etaSeconds / 60)} min` : ''}
+            {p?.queuePosition ? ` · queue #${p.queuePosition}` : ''}
           </p>
+          {p?.currentActivity ? <p className="text-xs text-muted-foreground">{p.currentActivity}</p> : null}
+          {!connected && live ? (
+            <p className="text-xs text-warning" data-testid="reconnecting">
+              Reconnecting… Runs continue in the background.
+            </p>
+          ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {live ? (
-            <Button variant="outline" onClick={cancel} data-testid="cancel-run">
+            <Button variant="outline" onClick={() => setConfirmCancel(true)} data-testid="cancel-run">
               Cancel
+            </Button>
+          ) : null}
+          {summary.status === 'queued' ? (
+            <Button
+              variant="outline"
+              onClick={async () => {
+                try {
+                  await api().removeFromQueue(id)
+                  notify.info('Removed from queue')
+                  qc.invalidateQueries({ queryKey: ['run', id] })
+                } catch (e) {
+                  notify.error(e, 'Could not remove from queue')
+                }
+              }}
+            >
+              Remove from queue
             </Button>
           ) : null}
           <Button variant="outline" onClick={downloadZip} data-testid="download-artifacts">
@@ -146,6 +216,30 @@ export function RunPage() {
         </div>
         <Progress value={tokenPct} />
       </div>
+      {p ? (
+        <div className="space-y-1">
+          <div className="flex justify-between text-xs text-muted-foreground">
+            <span>
+              {p.stageProgress.unit} {p.stageProgress.done}/{p.stageProgress.total}
+              {p.liveTally ? ` · pass ${p.liveTally.pass} / fail ${p.liveTally.fail} / uncertain ${p.liveTally.uncertain}` : ''}
+            </span>
+            <span>{Math.round(p.overallPct)}%</span>
+          </div>
+          <Progress value={p.overallPct} />
+        </div>
+      ) : null}
+      <Dialog open={confirmCancel} onOpenChange={setConfirmCancel}>
+        <DialogContent>
+          <DialogTitle>Cancel this run?</DialogTitle>
+          <p className="mt-2 text-sm text-muted-foreground">Partial results will be kept and a partial report will still be written.</p>
+          <div className="mt-4 flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setConfirmCancel(false)}>
+              Keep running
+            </Button>
+            <Button onClick={cancel}>Cancel run</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <StageStepper current={summary.currentStage} status={summary.status} onSelect={scrollTo} />
       <ActivityLog events={events} paused={paused} onTogglePause={() => setPaused((p) => !p)} connected={connected} />

@@ -10,6 +10,7 @@ import { healthRouter } from './routes/health.js'
 import { runsRouter } from './routes/runs.js'
 import { statsRouter } from './routes/stats.js'
 import { toolsRouter } from './routes/tools.js'
+import { systemRouter } from './routes/system.js'
 import { sendError } from './http.js'
 
 export function createApp(_opts?: { seed?: boolean }) {
@@ -38,7 +39,8 @@ export function createApp(_opts?: { seed?: boolean }) {
       origin: config.frontendOrigins,
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'X-Client-Id', 'X-API-Key', 'X-Request-Id'],
+      allowedHeaders: ['Content-Type', 'X-Client-Id', 'X-API-Key', 'X-Request-Id', 'Idempotency-Key', 'Last-Event-ID'],
+      exposedHeaders: ['Retry-After', 'Location'],
       maxAge: 600,
     }),
   )
@@ -47,6 +49,7 @@ export function createApp(_opts?: { seed?: boolean }) {
   app.use(identityMiddleware)
   app.use('/api', generalLimiter)
   app.use('/api', healthRouter)
+  app.use('/api', systemRouter)
   app.use('/api', toolsRouter)
   app.use('/api', statsRouter)
   app.use('/api', runsRouter)

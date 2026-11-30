@@ -16,6 +16,9 @@
     "demo:all": "npm --prefix server run demo:all",
     "smoke:unseen": "npm --prefix server run smoke:unseen",
     "test:server": "npm --prefix server test",
+    "doctor": "npm --prefix server run doctor",
+    "review": "npm --prefix server run review --",
+    "rerun": "npm --prefix server run rerun --",
     "secret-scan": "node scripts/secret-scan.mjs"
   },
   "dependencies": {

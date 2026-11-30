@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/kit/Kbd'
 import { Tooltip, TooltipProvider } from '@/components/ui/tooltip'
 import { useTheme } from '@/hooks/useTheme'
+import { lockTooltip, useSystemStatus } from '@/hooks/useSystemStatus'
 import { notify } from '@/lib/notify'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -19,12 +20,12 @@ import {
   List,
   Activity,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ComponentType } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 
-const nav = [
+const nav: { to: string; label: string; icon: ComponentType<{ className?: string }>; testId: string; end?: boolean; lockable?: boolean }[] = [
   { to: '/app', label: 'Dashboard', icon: LayoutDashboard, testId: 'nav-home', end: true },
-  { to: '/app/new', label: 'New run', icon: Plus, testId: 'nav-new' },
+  { to: '/app/new', label: 'New run', icon: Plus, testId: 'nav-new', lockable: true },
   { to: '/app/runs', label: 'Runs', icon: List, testId: 'nav-runs' },
   { to: '/app/chat', label: 'Agents / Chat', icon: MessageSquare, testId: 'nav-chat' },
   { to: '/app/demos', label: 'Demos', icon: FlaskConical, testId: 'nav-demos' },
@@ -49,6 +50,8 @@ export function AppShell() {
     queryFn: () => api().getStats(),
     refetchInterval: 4000,
   })
+  const sys = useSystemStatus()
+  const lockHint = lockTooltip(sys.data)
   const llm = health.data?.llm
   const online = Boolean(health.data?.db && llm?.reachable)
   const warnedHealth = useRef(false)
@@ -91,7 +94,7 @@ export function AppShell() {
             <>
               {isActive ? <span className="absolute left-0 top-1.5 h-6 w-0.5 rounded-full bg-gradient-to-b from-indigo-400 to-cyan-300" /> : null}
               <item.icon className="h-4 w-4" />
-              {!collapsed ? item.label : null}
+              {!collapsed ? (item.lockable && lockHint ? 'Add to queue' : item.label) : null}
             </>
           )}
         </NavLink>
@@ -130,6 +133,11 @@ export function AppShell() {
         ) : null}
 
         <div className="flex min-w-0 flex-1 flex-col">
+          {sys.data?.llm.busy ? (
+            <div className="h-0.5 w-full bg-muted">
+              <div className="h-0.5 bg-indigo-400 transition-all" style={{ width: `${sys.data.llm.pct ?? 8}%` }} />
+            </div>
+          ) : null}
           <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-border/70 bg-background/70 px-4 py-3 backdrop-blur-xl md:px-6">
             <div className="flex min-w-0 items-center gap-2">
               <Button variant="ghost" size="icon" className="md:hidden" onClick={() => setMobile(true)} aria-label="Open menu">
@@ -184,6 +192,11 @@ export function AppShell() {
                   </div>
                 ) : null}
               </div>
+              {lockHint ? (
+                <Tooltip content={lockHint}>
+                  <span className="hidden max-w-[220px] truncate text-[11px] text-muted-foreground md:inline">{lockHint}</span>
+                </Tooltip>
+              ) : null}
               <div className="flex items-center gap-2 text-sm" data-testid="model-health">
                 <span className={`h-2 w-2 rounded-full ${online ? 'bg-success' : 'bg-danger'}`} />
                 <span className="hidden text-muted-foreground sm:inline">

@@ -37,5 +37,8 @@ export function profileDoc(parsed: ParsedDoc, chunkCount: number): DocProfile {
     rowCount: parsed.rowCount,
     sampleRows: parsed.sampleRows,
     text: parsed.text,
+    warnings: parsed.warnings,
+    unreadable: parsed.unreadable,
+    language: parsed.language,
   }
 }

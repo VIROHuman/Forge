@@ -478,6 +478,33 @@ export const mockApi: ForgeApi = {
       })),
     }
   },
+  async getSystemStatus() {
+    await wait(40)
+    return {
+      lockMode: 'strict' as const,
+      llm: { busy: false, activeRunId: null, activeRunName: null },
+      queue: [],
+      limits: { maxQueuePerClient: 3, maxQueueGlobal: 10, evalConcurrency: 1 },
+      health: { db: true, llm: true, models: { gen: true, judge: true, embed: true } },
+    }
+  },
+  async getProgress(runId) {
+    const r = store.get(runId)
+    return {
+      runId,
+      status: r?.summary.status ?? 'queued',
+      stage: r?.summary.currentStage ?? 'intake',
+      stageLabel: r?.summary.currentStage ?? 'intake',
+      stageProgress: { done: 0, total: 1, unit: 'steps' as const },
+      overallPct: 0,
+      elapsedSeconds: 0,
+      etaSeconds: null,
+      currentActivity: r?.summary.status ?? 'queued',
+      queuePosition: null,
+      paused: null,
+    }
+  },
+  async removeFromQueue() {},
   async createRun(brief, files, options: RunOptions) {
     await wait(200)
     const id = `run-${Math.random().toString(36).slice(2, 8)}`

@@ -84,6 +84,20 @@ export function ReportTab({ runId }: { runId: string }) {
         </div>
       ) : null}
 
+      {r.ingestionWarnings?.length ? (
+        <div className="space-y-1 text-sm text-warning">
+          {r.ingestionWarnings.map((w) => (
+            <p key={w}>{w}</p>
+          ))}
+        </div>
+      ) : null}
+      {r.nextSteps?.length ? (
+        <ul className="list-disc pl-5 text-sm text-muted-foreground">
+          {r.nextSteps.map((s) => (
+            <li key={s}>{s}</li>
+          ))}
+        </ul>
+      ) : null}
       <p className="text-sm text-muted-foreground">
         Budget {r.budget.tokens.toLocaleString()} tokens, {r.budget.seconds}s
         {r.budget.stoppedEarly ? ` — stopped early${r.budget.reason ? `: ${r.budget.reason}` : ''}` : ''}

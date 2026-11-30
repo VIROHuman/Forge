@@ -8,6 +8,8 @@ import { cn } from '@/lib/utils'
 import { Copy, LoaderCircle, Trash2, Upload } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 import { notify } from '@/lib/notify'
+import { lockTooltip, useSystemStatus } from '@/hooks/useSystemStatus'
+import { Link } from 'react-router-dom'
 
 type Msg = { role: 'user' | 'assistant'; text?: string; resp?: ChatResponse }
 
@@ -36,6 +38,10 @@ export function ChatPanel({
   const [err, setErr] = useState<string | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
 
+  const sys = useSystemStatus()
+  const lockHint = lockTooltip(sys.data)
+  const chatLocked = Boolean(sys.data?.lockMode === 'strict' && sys.data.llm.busy)
+  const [notifyReady, setNotifyReady] = useState(false)
   const agent = unique.find((a) => a.id === agentId)
 
   const suggestions =
@@ -51,6 +57,10 @@ export function ChatPanel({
   async function send(text: string) {
     const message = text.trim()
     if (!message) return
+    if (chatLocked) {
+      notify.error(lockHint || 'Model is busy')
+      return
+    }
     setInput('')
     setErr(null)
     setMsgs((m) => [...m, { role: 'user', text: message }])
@@ -77,6 +87,30 @@ export function ChatPanel({
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_280px]">
       <div className="flex min-h-[520px] flex-col rounded-lg border border-border bg-card">
+        {chatLocked ? (
+          <div className="border-b border-border bg-muted/50 px-3 py-2 text-sm">
+            Chat is paused. {lockHint}{' '}
+            {sys.data?.llm.activeRunId ? (
+              <Link className="underline" to={`/app/runs/${sys.data.llm.activeRunId}`}>
+                Open active run
+              </Link>
+            ) : null}
+            <Button
+              variant="outline"
+              size="sm"
+              className="ml-2"
+              onClick={() => {
+                setNotifyReady(true)
+                if (typeof Notification !== 'undefined' && Notification.permission === 'default') void Notification.requestPermission()
+                notify.info('You will be notified when the model is free.')
+              }}
+            >
+              Notify me when ready
+            </Button>
+          </div>
+        ) : notifyReady ? (
+          <div className="border-b border-border px-3 py-2 text-xs text-success">Model is free. Chat is enabled.</div>
+        ) : null}
         <div className="flex flex-wrap items-center gap-2 border-b border-border p-3">
           <select
             className="h-9 min-w-[220px] rounded-md border border-border bg-card px-2 text-sm"
@@ -164,10 +198,12 @@ export function ChatPanel({
           <Input
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Message"
+            placeholder={chatLocked ? lockHint ?? 'Model busy' : 'Message'}
             data-testid="chat-input"
+            disabled={chatLocked}
+            title={lockHint ?? undefined}
           />
-          <Button type="submit" disabled={busy} data-testid="chat-send">
+          <Button type="submit" disabled={busy || chatLocked} data-testid="chat-send">
             Send
           </Button>
         </form>

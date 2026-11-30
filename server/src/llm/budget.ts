@@ -11,14 +11,28 @@ export class RunBudget {
   started = Date.now()
   stoppedEarly = false
   reason?: string
+  pausedMs = 0
+  private pauseAt?: number
 
   constructor(
     public maxTokens: number,
     public maxSeconds: number,
   ) {}
 
+  pauseClock() {
+    if (this.pauseAt == null) this.pauseAt = Date.now()
+  }
+
+  resumeClock() {
+    if (this.pauseAt != null) {
+      this.pausedMs += Date.now() - this.pauseAt
+      this.pauseAt = undefined
+    }
+  }
+
   seconds() {
-    return (Date.now() - this.started) / 1000
+    const extra = this.pauseAt != null ? Date.now() - this.pauseAt : 0
+    return (Date.now() - this.started - this.pausedMs - extra) / 1000
   }
 
   add(tokens: number) {

@@ -10,12 +10,17 @@ import type {
   Question,
   Report,
   Requirements,
+  RunCheckpoint,
   RunEvent,
   RunOptions,
+  RunProgress,
   RunStatus,
   RunSummary,
   Stage,
 } from '../types.js'
+import type { RunBudget } from '../llm/budget.js'
+import { resetJobs } from '../jobs/queue.js'
+import { resetScheduler } from '../llm/scheduler.js'
 import { pool } from './pg.js'
 
 export interface RunRecord {
@@ -41,6 +46,16 @@ export interface RunRecord {
   }
   parentRunId?: string
   regressionEvalFrom?: string
+  checkpoint?: RunCheckpoint
+  progress?: RunProgress
+  ingestionWarnings?: string[]
+  runConfig?: Record<string, unknown>
+  embedFallback?: 'bm25'
+  judgeFallback?: boolean
+  abort?: AbortController
+  budget?: RunBudget
+  humanWaitMs?: number
+  docsFolder?: string
 }
 
 const runs = new Map<string, RunRecord>()
@@ -63,6 +78,8 @@ export function listRuns(): RunSummary[] {
 export function resetStore() {
   runs.clear()
   sessions.clear()
+  resetJobs()
+  resetScheduler()
 }
 
 export function canReadRun(rec: RunRecord, clientId: string, admin: boolean) {
@@ -98,22 +115,25 @@ export function putRun(rec: RunRecord) {
 
 export function addEvent(runId: string, event: RunEvent) {
   const rec = getRun(runId)
-  rec.events.push(event)
-  emitLocal(runId, event)
+  const nextId = (rec.events.at(-1)?.id ?? 0) + 1
+  const full: RunEvent = { ...event, id: event.id ?? nextId, type: event.type ?? 'log' }
+  rec.events.push(full)
+  emitLocal(runId, full)
   if (pool) {
     void pool.query(
       'insert into run_events (run_id, ts, stage, level, outcome, message, data) values ($1,$2,$3,$4,$5,$6,$7)',
       [
         runId,
-        event.ts,
-        event.stage,
-        event.level,
-        event.outcome ?? (event.level === 'error' || event.level === 'warn' ? 'fail' : 'pass'),
-        event.message,
-        event.data ?? null,
+        full.ts,
+        full.stage,
+        full.level,
+        full.outcome ?? (full.level === 'error' || full.level === 'warn' ? 'fail' : 'pass'),
+        full.message,
+        { ...(typeof full.data === 'object' && full.data ? full.data : { data: full.data }), eventType: full.type, eventId: full.id },
       ],
     )
   }
+  return full
 }
 
 export function setStatus(runId: string, status: RunStatus, stage: Stage) {
@@ -183,6 +203,12 @@ export async function persistRun(rec: RunRecord) {
     iterations: rec.iterations,
     report: rec.report,
     parentRunId: rec.parentRunId,
+    checkpoint: rec.checkpoint,
+    progress: rec.progress,
+    ingestionWarnings: rec.ingestionWarnings,
+    runConfig: rec.runConfig,
+    embedFallback: rec.embedFallback,
+    judgeFallback: rec.judgeFallback,
   }
   await pool.query(
     `insert into runs (id, name, brief, status, current_stage, created_at, is_demo, client_id, payload)
@@ -235,7 +261,7 @@ export async function loadFromPostgres() {
       [row.id],
     )
     const evRes = await pool.query(
-      'select ts, stage, level, outcome, message, data from run_events where run_id=$1 order by id',
+      'select id, ts, stage, level, outcome, message, data from run_events where run_id=$1 order by id',
       [row.id],
     )
     const rec: RunRecord = {
@@ -279,13 +305,16 @@ export async function loadFromPostgres() {
       report: payload.report,
       events: evRes.rows.map(
         (e: {
+          id?: number
           ts: Date
           stage: Stage
           level: RunEvent['level']
           outcome?: RunEvent['outcome']
           message: string
-          data: unknown
+          data: { eventType?: RunEvent['type']; eventId?: number } & Record<string, unknown>
         }) => ({
+          id: e.id ?? e.data?.eventId,
+          type: e.data?.eventType ?? 'log',
           ts: new Date(e.ts).toISOString(),
           stage: e.stage,
           level: e.level,
@@ -297,6 +326,13 @@ export async function loadFromPostgres() {
       waiters: {},
       clientId: row.client_id ?? payload.clientId,
       parentRunId: payload.parentRunId,
+      checkpoint: payload.checkpoint,
+      progress: payload.progress,
+      ingestionWarnings: payload.ingestionWarnings,
+      runConfig: payload.runConfig,
+      embedFallback: payload.embedFallback,
+      judgeFallback: payload.judgeFallback,
+      abort: new AbortController(),
     }
     runs.set(rec.summary.id, rec)
   }
@@ -321,6 +357,9 @@ export function toDocInfo(d: DocProfile): DocInfo {
     chunks: d.chunks,
     summary: d.summary,
     topics: d.topics,
+    warnings: d.warnings,
+    unreadable: d.unreadable,
+    language: d.language,
   }
 }
 

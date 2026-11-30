@@ -8,7 +8,6 @@ import { runDir } from '../artifacts.js'
 import { loadVisibleRun } from '../access.js'
 import { config } from '../config.js'
 import {
-  activeRunCount,
   getRun,
   listVisibleRuns,
   persistRun,
@@ -18,6 +17,10 @@ import {
 } from '../db/store.js'
 import { sendError } from '../http.js'
 import { createQueuedRun, resumeAnswers, resumeApproval, resumeBlocked } from '../orchestrator.js'
+import { idempotencyLookup, idempotencyRemember, queueCounts, removeQueued } from '../jobs/queue.js'
+import { cancelJobsForRun } from '../jobs/queue.js'
+import { buildProgress } from '../progress.js'
+import { rejectIfRunLocked } from '../lock.js'
 import { buildRequirements } from '../stages/intake.js'
 import { RunBudget } from '../llm/budget.js'
 import { RequirementsSchema, RunOptionsSchema } from '../types.js'
@@ -38,8 +41,17 @@ runsRouter.get('/runs', (req, res) => {
 
 runsRouter.post('/runs', llmLimiter, upload.array('files[]'), (req, res) => {
   try {
-    if (activeRunCount() >= config.maxConcurrentRuns || activeRunCount(req.clientId) >= config.maxConcurrentRuns) {
-      return sendError(res, 429, 'rate_limited', 'Too many concurrent runs')
+    const idem = req.header('Idempotency-Key')
+    if (idem && req.clientId) {
+      const existing = idempotencyLookup(req.clientId, idem)
+      if (existing) {
+        res.setHeader('Location', `/api/runs/${existing}`)
+        return res.status(202).json({ runId: existing })
+      }
+    }
+    const counts = queueCounts(req.clientId)
+    if (counts.global >= config.maxQueueGlobal || counts.client >= config.maxQueuePerClient) {
+      return sendError(res, 429, 'queue_full', 'Job queue is full', { retryAfter: 30 })
     }
     const brief = String(req.body.brief ?? '')
     if (brief.trim().length < 20) return sendError(res, 400, 'bad_brief', 'Brief must be at least 20 characters')
@@ -58,8 +70,12 @@ runsRouter.post('/runs', llmLimiter, upload.array('files[]'), (req, res) => {
       options,
       clientId: req.clientId,
     })
-    res.json({ runId })
+    if (idem && req.clientId) idempotencyRemember(req.clientId, idem, runId)
+    res.setHeader('Location', `/api/runs/${runId}`)
+    res.status(202).json({ runId })
   } catch (e) {
+    const err = e as { code?: string; status?: number; message?: string }
+    if (err.code === 'queue_full') return sendError(res, 429, 'queue_full', err.message || 'Queue full', { retryAfter: 30 })
     sendError(res, 400, 'create_failed', e instanceof Error ? e.message : 'create failed')
   }
 })
@@ -83,12 +99,31 @@ runsRouter.get('/runs/:id/events', (req, res) => {
   res.setHeader('Cache-Control', 'no-cache, no-store')
   res.setHeader('Connection', 'keep-alive')
   res.setHeader('X-Accel-Buffering', 'no')
-  for (const e of rec.events) res.write(`data: ${JSON.stringify(e)}\n\n`)
-  const unsub = subscribe(req.params.id, (e) => res.write(`data: ${JSON.stringify(e)}\n\n`))
+  res.setHeader('Content-Encoding', 'identity')
+  const last = Number(req.header('Last-Event-ID') || req.query.lastEventId || 0)
+  const writeEv = (e: (typeof rec.events)[number]) => {
+    if (e.id) res.write(`id: ${e.id}\n`)
+    res.write(`event: ${e.type ?? 'log'}\n`)
+    res.write(`data: ${JSON.stringify(e)}\n\n`)
+  }
+  for (const e of rec.events) {
+    if ((e.id ?? 0) > last) writeEv(e)
+  }
+  const hb = setInterval(() => res.write(`: ping ${Date.now()}\n\n`), 15_000)
+  const unsub = subscribe(req.params.id, (e) => {
+    if ((e.id ?? 0) > last) writeEv(e)
+  })
   req.on('close', () => {
+    clearInterval(hb)
     unsub()
     sseOpen.set(key, Math.max(0, (sseOpen.get(key) ?? 1) - 1))
   })
+})
+
+runsRouter.get('/runs/:id/progress', (req, res) => {
+  const rec = loadVisibleRun(req, res)
+  if (!rec) return
+  res.json(rec.progress ?? buildProgress(rec))
 })
 
 runsRouter.get('/runs/:id/questions', (req, res) => {
@@ -130,6 +165,7 @@ runsRouter.get('/runs/:id/requirements', (req, res) => {
 runsRouter.put('/runs/:id/requirements', (req, res) => {
   const rec = loadVisibleRun(req, res, true)
   if (!rec) return
+  if (rejectIfRunLocked(rec, res)) return
   rec.requirements = RequirementsSchema.parse(req.body)
   persistRun(rec)
   res.json(rec.requirements)
@@ -163,10 +199,21 @@ runsRouter.post('/runs/:id/resume', (req, res) => {
 runsRouter.post('/runs/:id/cancel', (req, res) => {
   const rec = loadVisibleRun(req, res, true)
   if (!rec) return
+  rec.abort?.abort()
   setStatus(rec.summary.id, 'cancelled', rec.summary.currentStage)
+  void cancelJobsForRun(rec.summary.id)
   rec.waiters.answers?.()
   rec.waiters.approval?.()
   rec.waiters.resume?.('abort')
+  res.json({ ok: true })
+})
+
+runsRouter.delete('/runs/:id/queue', (req, res) => {
+  const rec = loadVisibleRun(req, res, true)
+  if (!rec) return
+  if (rec.summary.status !== 'queued') return sendError(res, 409, 'not_queued', 'Run is not queued')
+  void removeQueued(rec.summary.id)
+  setStatus(rec.summary.id, 'cancelled', rec.summary.currentStage)
   res.json({ ok: true })
 })
 
@@ -229,6 +276,7 @@ runsRouter.get('/runs/:id/artifacts.zip', (req, res) => {
 runsRouter.post('/runs/:id/regression', llmLimiter, upload.array('files[]'), (req, res) => {
   const rec = loadVisibleRun(req, res, true)
   if (!rec) return
+  if (rejectIfRunLocked(rec, res)) return
   try {
     const files = (req.files as Express.Multer.File[] | undefined) ?? []
     for (const f of files) validateUpload(f)
@@ -249,7 +297,7 @@ runsRouter.post('/runs/:id/regression', llmLimiter, upload.array('files[]'), (re
     neu.parentRunId = rec.summary.id
     neu.evals = rec.evals
     neu.regressionEvalFrom = rec.summary.id
-    res.json({ runId })
+    res.status(202).json({ runId })
   } catch (e) {
     sendError(res, 400, 'regression_failed', e instanceof Error ? e.message : 'failed')
   }

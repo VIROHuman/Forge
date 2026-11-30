@@ -48,9 +48,12 @@ describe('API security', () => {
   })
 
   it('neutralizes path-traversal filenames', () => {
-    const name = safeStoredName('..\\..\\etc\\passwd.txt')
-    expect(name).not.toMatch(/\.\./)
-    expect(name.endsWith('.txt')).toBe(true)
+    for (const raw of ['..\\..\\etc\\passwd.txt', '../../etc/passwd.txt', '..\\..\\etc\\passwd.txt']) {
+      const name = safeStoredName(raw)
+      expect(name).not.toMatch(/\.\./)
+      expect(name).not.toMatch(/[/\\]/)
+      expect(name.endsWith('.txt')).toBe(true)
+    }
   })
 
   it('returns 404 for another client run', async () => {

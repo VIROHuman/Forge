@@ -61,7 +61,7 @@ statsRouter.get('/stats', (req, res) => {
       runId: r.summary.id,
       name: r.summary.name,
       currentStage: r.summary.currentStage,
-      progress: STAGE_PROGRESS[r.summary.currentStage] ?? 0.1,
+      progress: (r.progress?.overallPct ?? (STAGE_PROGRESS[r.summary.currentStage] ?? 0.1) * 100) / 100,
     })),
   })
 })

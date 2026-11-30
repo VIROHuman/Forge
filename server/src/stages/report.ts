@@ -31,7 +31,34 @@ export function wilsonFor(results: { pass: boolean }[]): [number, number] {
   return wilson(k, n)
 }
 
-export function writeReport(rec: RunRecord, budget: RunBudget, extras?: { tournament?: Report['tournament']; calAccuracy: number; uncertain: number }) {
+function coverageMatrix(rec: RunRecord) {
+  const lastN = rec.iterations.at(-1)?.n ?? 0
+  const last = rec.results.filter((r) => r.iteration === lastN)
+  const passOf = (ids: string[]) => {
+    const rs = last.filter((r) => ids.includes(r.caseId))
+    if (!rs.length) return { cases: 0, passRate: 0 }
+    return { cases: rs.length, passRate: rs.filter((r) => r.pass).length / rs.length }
+  }
+  const topics = (rec.requirements?.mustAnswer ?? []).map((t) => {
+    const ids = rec.evals.filter((e) => e.coversRequirement?.includes(t.id) || e.question.toLowerCase().includes(t.text.toLowerCase().slice(0, 18))).map((e) => e.id)
+    return { topic: t.text, ...passOf(ids) }
+  })
+  const refusals = (rec.requirements?.mustRefuse ?? []).map((t) => {
+    const ids = rec.evals.filter((e) => e.expected.behavior === 'refuse' && e.question.toLowerCase().includes(t.text.toLowerCase().slice(0, 12))).map((e) => e.id)
+    return { item: t.text, ...passOf(ids.length ? ids : rec.evals.filter((e) => e.category === 'out_of_scope').map((e) => e.id)) }
+  })
+  const docs = rec.docs.map((d) => {
+    const ids = rec.evals.filter((e) => e.expected.sources.includes(d.filename)).map((e) => e.id)
+    return { doc: d.filename, ...passOf(ids) }
+  })
+  return { topics, refusals, docs }
+}
+
+export function writeReport(
+  rec: RunRecord,
+  budget: RunBudget,
+  extras?: { tournament?: Report['tournament']; calAccuracy: number; uncertain: number; degradedReason?: string },
+) {
   const lastIter = rec.iterations.at(-1)
   const lastResults = rec.results.filter((r) => r.iteration === (lastIter?.n ?? 0))
   const still = lastResults
@@ -54,7 +81,14 @@ export function writeReport(rec: RunRecord, budget: RunBudget, extras?: { tourna
     }
   }
 
-  const md = renderMarkdown(rec, lastIter?.scoreAfter ?? 0, ci, still, flags, budget, extras)
+  const coverage = coverageMatrix(rec)
+  const nextSteps = [
+    rec.embedFallback ? 'Re-run with working embeddings for hybrid retrieval.' : '',
+    rec.judgeFallback ? 'Re-run with a reachable judge model; current scores are deterministic-only.' : '',
+    still.length ? 'Inspect remaining failures in the coverage matrix and top up weak topics.' : 'Add a larger holdout before treating this as production-ready.',
+    'If budget allows, raise eval size and enable the prompt tournament.',
+  ].filter(Boolean)
+  const md = renderMarkdown(rec, lastIter?.scoreAfter ?? 0, ci, still, flags, budget, extras, coverage, nextSteps)
   const report: Report = {
     runId: rec.summary.id,
     markdown: md,
@@ -70,6 +104,10 @@ export function writeReport(rec: RunRecord, budget: RunBudget, extras?: { tourna
     tournament: extras?.tournament,
     humanBaseline,
     suspicionFlags: flags,
+    coverage,
+    ingestionWarnings: rec.ingestionWarnings,
+    nextSteps,
+    runConfig: rec.runConfig,
   }
   rec.report = report
   rec.summary.finalScore = report.finalScore
@@ -90,7 +128,9 @@ function renderMarkdown(
   still: { caseId: string; category: string; why: string }[],
   flags: string[],
   budget: RunBudget,
-  extras?: { tournament?: Report['tournament']; calAccuracy: number },
+  extras?: { tournament?: Report['tournament']; calAccuracy: number; degradedReason?: string },
+  coverage?: Report['coverage'],
+  nextSteps?: string[],
 ) {
   const pct = (n: number) => `${(n * 100).toFixed(1)}%`
   const lines: string[] = []
@@ -98,7 +138,16 @@ function renderMarkdown(
   lines.push('')
   lines.push(`**Final score:** ${pct(score)} (Wilson 95% CI ${pct(ci[0])}–${pct(ci[1])}; n is small).`)
   lines.push(`Models: generator \`${config.genModel}\`, judge \`${config.judgeModel}\`.`)
+  lines.push(`Stage reached: **${rec.summary.currentStage}** (${rec.summary.status}).`)
+  if (extras?.degradedReason) lines.push(`Degraded: ${extras.degradedReason}`)
+  if (rec.embedFallback) lines.push('Retrieval fell back to **BM25-only**.')
+  if (rec.judgeFallback) lines.push('Judge LLM was down; scores labelled **deterministic-only**.')
   lines.push('')
+  if (rec.ingestionWarnings?.length) {
+    lines.push('## Ingestion warnings')
+    for (const w of rec.ingestionWarnings) lines.push(`- ${w}`)
+    lines.push('')
+  }
   lines.push('## Iterations')
   for (const it of rec.iterations) {
     lines.push(`- ${it.n === 0 ? 'Baseline' : `Iter ${it.n}`} **${it.status}**: ${pct(it.scoreAfter)} (dev ${pct(it.devScore)}, holdout ${pct(it.holdoutScore)})${it.note ? ` — ${it.note}` : ''}`)
@@ -129,12 +178,40 @@ function renderMarkdown(
       lines.push(`- ${c.name}: ${pct(c.score)}${c.name === extras.tournament.winner ? ' **winner**' : ''}`)
     }
   }
+  if (coverage) {
+    lines.push('')
+    lines.push('## Requirement coverage')
+    for (const t of coverage.topics) {
+      lines.push(`- Topic “${t.topic}”: ${t.cases} cases, pass ${(t.passRate * 100).toFixed(0)}%${t.cases === 0 ? ' **coverage gap**' : ''}`)
+    }
+    for (const t of coverage.refusals) lines.push(`- Refuse “${t.item}”: ${t.cases} cases, pass ${(t.passRate * 100).toFixed(0)}%`)
+    for (const d of coverage.docs) lines.push(`- Doc ${d.doc}: ${d.cases} cases, pass ${(d.passRate * 100).toFixed(0)}%`)
+  }
+  const distrust = rec.results.filter((r) => r.iteration === (rec.iterations.at(-1)?.n ?? 0) && (r.judgeUncertain || r.leaky))
+  if (distrust.length) {
+    lines.push('')
+    lines.push('## Cases I distrust')
+    for (const r of distrust) lines.push(`- \`${r.caseId}\`${r.leaky ? ' leaky/closed-book' : ''} ${r.judgeUncertain ? 'judge-uncertain' : ''}`)
+  }
+  if (nextSteps?.length) {
+    lines.push('')
+    lines.push('## What I would do next with more budget')
+    for (const s of nextSteps) lines.push(`- ${s}`)
+  }
+  if (rec.runConfig) {
+    lines.push('')
+    lines.push('## Run config')
+    lines.push('```json')
+    lines.push(JSON.stringify(rec.runConfig, null, 2))
+    lines.push('```')
+  }
   if (flags.length) {
     lines.push('')
     lines.push('## Suspicion checks')
     for (const f of flags) lines.push(`- ${f}`)
   }
   lines.push('')
+  lines.push('Judge limitation: residual LLM samples are small and can disagree; Wilson intervals on small n are wide.')
   lines.push('This report is a QA note, not a launch certificate.')
   return lines.join('\n')
 }

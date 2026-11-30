@@ -15,7 +15,9 @@ import type {
   RunOptions,
   RunSummary,
   Stats,
+  SystemStatus,
   ToolInfo,
+  RunProgress,
 } from './types'
 
 export interface ForgeApi {
@@ -49,6 +51,9 @@ export interface ForgeApi {
   chat(agentId: string, body: { sessionId?: string; message: string }): Promise<ChatResponse>
   chatAdhoc(definition: File, files: File[], message: string): Promise<ChatResponse>
   getStats(): Promise<Stats>
+  getSystemStatus(): Promise<SystemStatus>
+  getProgress(runId: string): Promise<RunProgress>
+  removeFromQueue(runId: string): Promise<void>
   subscribeEvents?(
     runId: string,
     onEvent: (e: RunEvent) => void,

@@ -64,13 +64,16 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     const text = await res.text().catch(() => res.statusText)
     let message = text || `Request failed (${res.status})`
+    let code: string | undefined
     try {
       const parsed = JSON.parse(text) as { error?: { message?: string; code?: string } }
       if (parsed.error?.message) message = parsed.error.message
+      code = parsed.error?.code
     } catch {
       /* raw */
     }
-    throw new ApiError(message, res.status)
+    if (code === 'model_busy' || code === 'run_locked' || code === 'queue_full') notify.error(message)
+    throw new ApiError(message, res.status, code)
   }
   if (res.status === 204) return undefined as T
   const ct = res.headers.get('content-type') || ''
@@ -83,12 +86,16 @@ export const liveApi: ForgeApi = {
   getHealth: () => req<Health>('/health'),
   getTools: () => req<ToolInfo[]>('/tools'),
   getStats: () => req<Stats>('/stats'),
+  getSystemStatus: () => req<import('./types').SystemStatus>('/system/status'),
+  getProgress: (id) => req<import('./types').RunProgress>(`/runs/${id}/progress`),
+  removeFromQueue: (id) => req<void>(`/runs/${id}/queue`, { method: 'DELETE' }),
   async createRun(brief, files, options) {
     const fd = new FormData()
     fd.append('brief', brief)
     fd.append('options', JSON.stringify(options))
     for (const f of files) fd.append('files[]', f)
-    return req<{ runId: string }>('/runs', { method: 'POST', body: fd })
+    const key = crypto.randomUUID()
+    return req<{ runId: string }>('/runs', { method: 'POST', body: fd, headers: { 'Idempotency-Key': key } })
   },
   listRuns: () => req<RunSummary[]>('/runs'),
   getRun: (id) => req<RunDetail>(`/runs/${id}`),

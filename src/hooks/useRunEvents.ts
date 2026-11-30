@@ -27,25 +27,35 @@ export function useRunEvents(runId: string | undefined) {
       setEvents((prev) => [...prev, e])
     }
 
+    let lastId = 0
     const connectLive = () => {
-      es = new EventSource(api().eventsUrl(runId))
+      const url = `${api().eventsUrl(runId)}${lastId ? `&lastEventId=${lastId}` : ''}`
+      es = new EventSource(url)
       es.onopen = () => {
         setConnected(true)
         warned.current = false
       }
-      es.onmessage = (msg) => {
+      const onData = (msg: MessageEvent) => {
         try {
-          push(JSON.parse(msg.data) as RunEvent)
+          const ev = JSON.parse(msg.data) as RunEvent
+          if (ev.id) lastId = ev.id
+          push(ev)
         } catch {
           /* ignore malformed */
         }
       }
+      es.onmessage = onData
+      es.addEventListener('log', onData)
+      es.addEventListener('run_status', onData)
+      es.addEventListener('stage_progress', onData)
+      es.addEventListener('stage_started', onData)
+      es.addEventListener('stage_completed', onData)
       es.onerror = () => {
         setConnected(false)
         es?.close()
         if (!warned.current) {
           warned.current = true
-          notify.warning('Live log disconnected. Reconnecting…')
+          notify.warning('Reconnecting… Runs continue in the background.')
         }
         retry = window.setTimeout(connectLive, 2000)
       }

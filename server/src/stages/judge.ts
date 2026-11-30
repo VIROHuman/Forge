@@ -6,6 +6,11 @@ import { generateJson } from '../llm/generateJson.js'
 import { runAgent } from '../runner/agentRunner.js'
 import type { AgentDefinition, CaseResult, EvalCase } from '../types.js'
 import { fuzzyIncludes, tokens } from '../util/text.js'
+import { pLimit } from '../util/plimit.js'
+import { buildProgress } from '../progress.js'
+import { emit } from '../events.js'
+import { persistRun } from '../db/store.js'
+import { Cancelled } from '../events.js'
 
 const Residual = z.object({ correct: z.boolean(), grounded: z.boolean(), notes: z.string() })
 
@@ -70,9 +75,11 @@ export async function judgeCase(
   let notes = ''
   let uncertain = false
   const residualNeeded = c.expected.behavior !== 'refuse' && detGrounded
+  let scoringMode: CaseResult['scoringMode'] = 'llm'
   if (residualNeeded) {
     const samples: boolean[] = []
-    for (let i = 0; i < 2; i++) {
+    const sampleN = detGrounded && citesOk && recall >= 0.8 ? 1 : 2
+    for (let i = 0; i < sampleN; i++) {
       try {
         const { data } = await generateJson(
           'judge_residual',
@@ -93,6 +100,8 @@ export async function judgeCase(
         notes = data.notes
       } catch {
         samples.push(detGrounded)
+        scoringMode = 'deterministic_only'
+        rec.judgeFallback = true
       }
     }
     if (samples.length === 2 && samples[0] !== samples[1]) uncertain = true
@@ -139,6 +148,36 @@ export async function judgeCase(
     failureCategory,
     judgeNotes: notes || (ok ? 'Deterministic checks passed.' : 'Failed deterministic checks (veto).'),
     judgeUncertain: uncertain,
+    scoringMode,
+  }
+  if (!ok && c.expected.behavior === 'answer' && c.expected.evidence.length) {
+    const gold = c.expected.evidence.map((e) => `${e.doc}: ${e.quote}`).join('\n')
+    const oracle = await runAgent({
+      agent,
+      message: c.question,
+      chunks: rec.chunks,
+      docsDir,
+      sessionId: `oracle-${c.id}`,
+      extraContext: gold,
+    })
+    const oracleOk =
+      keyFactRecall(oracle.answer, c.expected.keyFacts) >= 0.45 && !deterministicRefusal(oracle.answer, oracle.refused)
+    result.oracleProbe = oracleOk ? 'pass' : 'fail'
+    if (oracleOk) result.failureCategory = 'retrieval_miss'
+    else if (result.failureCategory === 'retrieval_miss') result.failureCategory = 'prompt_defect'
+  }
+  if (c.expected.behavior === 'answer') {
+    const closed = await runAgent({
+      agent,
+      message: c.question,
+      chunks: rec.chunks,
+      docsDir,
+      sessionId: `closed-${c.id}`,
+      skipRetrieval: true,
+    })
+    const closedOk = keyFactRecall(closed.answer, c.expected.keyFacts) >= 0.6 && !closed.refused
+    result.closedBookProbe = closedOk ? 'pass' : 'fail'
+    result.leaky = closedOk
   }
   return result
 }
@@ -152,9 +191,37 @@ export async function evalAgent(
   subset?: EvalCase[],
 ) {
   const cases = subset ?? rec.evals
-  const results: CaseResult[] = []
-  for (const c of cases) {
-    results.push(await judgeCase(rec, agent, c, iteration, budget, docsDir))
-  }
-  return results
+  rec.checkpoint = rec.checkpoint ?? { scored: [] }
+  const limit = pLimit(config.evalConcurrency)
+  const latencies: number[] = []
+  const tally = { pass: 0, fail: 0, uncertain: 0 }
+  const results: CaseResult[] = rec.results.filter((r) => r.iteration === iteration)
+  const pending = cases.filter((c) => !rec.checkpoint!.scored.includes(`${iteration}:${c.id}`))
+  await Promise.all(
+    pending.map((c, idx) =>
+      limit(async () => {
+        if (rec.summary.status === 'cancelled' || rec.abort?.signal.aborted) throw new Cancelled()
+        const t0 = Date.now()
+        const r = await judgeCase(rec, agent, c, iteration, budget, docsDir)
+        latencies.push(Date.now() - t0)
+        rec.checkpoint!.scored.push(`${iteration}:${c.id}`)
+        results.push(r)
+        rec.results = rec.results.filter((x) => !(x.iteration === iteration && x.caseId === c.id)).concat(r)
+        if (r.pass) tally.pass++
+        else tally.fail++
+        if (r.judgeUncertain) tally.uncertain++
+        const avg = latencies.reduce((a, b) => a + b, 0) / latencies.length
+        const remaining = pending.length - (idx + 1)
+        buildProgress(rec, {
+          currentActivity: `Judging case ${results.length} of ${cases.length}: ${c.question.slice(0, 48)}`,
+          stageProgress: { done: rec.checkpoint!.scored.filter((s) => s.startsWith(`${iteration}:`)).length, total: cases.length, unit: 'cases' },
+          liveTally: { ...tally },
+          etaSeconds: latencies.length >= 2 ? Math.round((avg * remaining) / 1000) : null,
+        })
+        emit(rec, iteration === 0 ? 'baseline' : 'iteration', `Case ${c.id} ${r.pass ? 'pass' : 'fail'}`, r.pass ? 'info' : 'warn', r, 'stage_progress')
+        persistRun(rec)
+      }),
+    ),
+  )
+  return rec.results.filter((r) => r.iteration === iteration)
 }

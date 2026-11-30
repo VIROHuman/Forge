@@ -93,6 +93,27 @@ model ChatSession {
   @@map("chat_sessions")
 }
 
+model Job {
+  id             String    @id
+  runId          String    @map("run_id")
+  kind           String
+  status         String
+  stage          String?
+  attempt        Int       @default(0)
+  priority       Int       @default(0)
+  leaseOwner     String?   @map("lease_owner")
+  leaseExpiresAt DateTime? @map("lease_expires_at")
+  heartbeatAt    DateTime? @map("heartbeat_at")
+  payload        Json      @default("{}")
+  error          String?
+  createdAt      DateTime  @default(now()) @map("created_at")
+  startedAt      DateTime? @map("started_at")
+  finishedAt     DateTime? @map("finished_at")
+
+  @@index([status, priority, createdAt])
+  @@map("jobs")
+}
+
 model ChatMessage {
   id        BigInt      @id @default(autoincrement())
   sessionId String      @map("session_id")

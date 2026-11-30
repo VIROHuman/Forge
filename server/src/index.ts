@@ -15,6 +15,8 @@ async function main() {
   const dbOk = await initDb()
   if (!dbOk) throw new Error('Postgres is required. Check DATABASE_URL (Neon).')
   await loadRuns()
+  const { startWorker } = await import('./jobs/worker.js')
+  startWorker()
   const app = createApp()
   app.listen(config.port, () => {
     logInfo(`ForgeAI API on http://localhost:${config.port}/api`, {

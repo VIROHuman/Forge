@@ -5,7 +5,9 @@ import { writeJson, writeText, runDir } from '../artifacts.js'
 import { LIMITS } from '../config.js'
 import { persistChunks } from '../db/store.js'
 import { chunkText } from '../ingest/chunker.js'
-import { parseFile } from '../ingest/parsers.js'
+import { parseFile, walkFiles } from '../ingest/parsers.js'
+import { buildProgress } from '../progress.js'
+import { emit } from '../events.js'
 import { profileDoc } from '../ingest/profile.js'
 import { generateJson } from '../llm/generateJson.js'
 import type { RunBudget } from '../llm/budget.js'
@@ -28,24 +30,54 @@ const SAFETY_REFUSALS = [
 ]
 
 export async function ingestFolder(rec: RunRecord, folder: string, budget: RunBudget) {
-  const files = fs.readdirSync(folder).filter((f) => !f.startsWith('.'))
+  const files = walkFiles(folder)
   const dest = path.join(runDir(rec.summary.id), 'docs')
+  fs.mkdirSync(dest, { recursive: true })
   const chunks: Chunk[] = []
   const docs = []
+  const seen = new Set<string>()
+  rec.ingestionWarnings = rec.ingestionWarnings ?? []
+  let done = 0
   for (const f of files) {
-    const src = path.join(folder, f)
-    if (!fs.statSync(src).isFile()) continue
-    fs.copyFileSync(src, path.join(dest, f))
-    const parsed = await parseFile(src, f)
+    done++
+    buildProgress(rec, {
+      currentActivity: `Ingesting ${f.rel}`,
+      stageProgress: { done, total: Math.max(files.length, 1), unit: 'docs' },
+    })
+    const stored = f.rel.replace(/[\\/]/g, '__')
+    fs.copyFileSync(f.abs, path.join(dest, stored))
+    const parsed = await parseFile(f.abs, stored)
+    if (parsed.unreadable || !parsed.text.trim()) {
+      rec.ingestionWarnings.push(`${stored}: ${parsed.warnings.join('; ') || 'unreadable'}`)
+      emit(rec, 'intake', rec.ingestionWarnings.at(-1)!, 'warn')
+      const profile = profileDoc({ ...parsed, text: parsed.text || '(unreadable)' }, 0)
+      docs.push(profile)
+      continue
+    }
+    if (seen.has(parsed.hash)) {
+      rec.ingestionWarnings.push(`${stored}: duplicate of another file, skipped`)
+      emit(rec, 'intake', rec.ingestionWarnings.at(-1)!, 'warn')
+      continue
+    }
+    seen.add(parsed.hash)
+    if (parsed.warnings.length) rec.ingestionWarnings.push(...parsed.warnings.map((w) => `${stored}: ${w}`))
     const parts = chunkText(parsed.text, 800, 120)
     const profile = profileDoc(parsed, parts.length)
-    const vecs = await embedTexts(parts, budget)
+    let vecs: number[][] = []
+    try {
+      vecs = await embedTexts(parts, budget)
+    } catch (e) {
+      rec.embedFallback = 'bm25'
+      rec.ingestionWarnings.push(`Embeddings unavailable (${e instanceof Error ? e.message : 'error'}); using BM25-only retrieval.`)
+      emit(rec, 'intake', rec.ingestionWarnings.at(-1)!, 'warn')
+      vecs = parts.map(() => [])
+    }
     for (let i = 0; i < parts.length; i++) {
       chunks.push({
         id: id('chk'),
         runId: rec.summary.id,
         docId: profile.id,
-        filename: f,
+        filename: stored,
         text: parts[i],
         index: i,
         embedding: vecs[i] ?? [],
@@ -56,6 +88,7 @@ export async function ingestFolder(rec: RunRecord, folder: string, budget: RunBu
   rec.docs = docs
   rec.chunks = chunks
   writeJson(rec.summary.id, 'doc_profiles.json', docs.map(({ text, ...rest }) => rest))
+  writeText(rec.summary.id, 'ingestion_warnings.txt', (rec.ingestionWarnings ?? []).join('\n'))
   await persistChunks(rec.summary.id, chunks)
   return { docs, chunks }
 }

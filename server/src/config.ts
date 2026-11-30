@@ -28,6 +28,13 @@ const EnvSchema = z.object({
   MAX_UPLOAD_MB: z.coerce.number().positive().default(20),
   MAX_FILES_PER_RUN: z.coerce.number().int().positive().default(12),
   MAX_CONCURRENT_RUNS: z.coerce.number().int().positive().default(4),
+  LOCK_MODE: z.enum(['strict', 'smart']).default('strict'),
+  LLM_CONCURRENCY: z.coerce.number().int().positive().default(1),
+  LLM_CALL_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
+  MAX_QUEUE_PER_CLIENT: z.coerce.number().int().positive().default(3),
+  MAX_QUEUE_GLOBAL: z.coerce.number().int().positive().default(10),
+  EVAL_CONCURRENCY: z.coerce.number().int().positive().default(1),
+  DATABASE_URL_DIRECT: z.string().optional().default(''),
   MAX_BUDGET_TOKENS: z.coerce.number().int().positive().default(250_000),
   MAX_BUDGET_SECONDS: z.coerce.number().int().positive().default(1800),
   TRUST_PROXY: z.string().optional().default('false'),
@@ -79,6 +86,13 @@ export const config = {
   maxUploadMb: env.MAX_UPLOAD_MB,
   maxFilesPerRun: env.MAX_FILES_PER_RUN,
   maxConcurrentRuns: env.MAX_CONCURRENT_RUNS,
+  lockMode: env.LOCK_MODE,
+  llmConcurrency: env.LLM_CONCURRENCY,
+  llmCallTimeoutMs: env.LLM_CALL_TIMEOUT_MS,
+  maxQueuePerClient: env.MAX_QUEUE_PER_CLIENT,
+  maxQueueGlobal: env.MAX_QUEUE_GLOBAL,
+  evalConcurrency: env.EVAL_CONCURRENCY,
+  databaseUrlDirect: env.DATABASE_URL_DIRECT,
   maxBudgetTokens: env.MAX_BUDGET_TOKENS,
   maxBudgetSeconds: env.MAX_BUDGET_SECONDS,
   trustProxy: env.TRUST_PROXY === 'true' || env.TRUST_PROXY === '1',
@@ -102,6 +116,19 @@ export const LIMITS = {
   evalEdgeMin: 0.15,
   ngramCopyMax: 0.4,
 } as const
+
+export type RunProfile = 'quick' | 'review' | 'full'
+
+export function evalMinFor(profile: RunProfile = 'review') {
+  if (profile === 'quick') return 10
+  if (profile === 'full') return 24
+  return 22
+}
+
+export function maxItersFor(profile: RunProfile = 'review') {
+  if (profile === 'quick') return 1
+  return LIMITS.maxIterations
+}
 
 export function ensureDir(dir: string) {
   fs.mkdirSync(dir, { recursive: true })
