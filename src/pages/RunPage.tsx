@@ -46,6 +46,7 @@ export function RunPage() {
   const run = useQuery({
     queryKey: ['run', id],
     queryFn: () => api().getRun(id),
+    meta: { silent: true },
     refetchInterval: (q) => {
       const s = q.state.data?.summary.status
       return s === 'running' || s === 'queued' ? 1500 : s === 'paused' ? 4000 : 8000
@@ -55,12 +56,14 @@ export function RunPage() {
     queryKey: ['questions', id],
     queryFn: () => api().getQuestions(id),
     enabled: run.data?.summary.status === 'awaiting_answers',
+    meta: { silent: true },
   })
   const agents = useQuery({ queryKey: ['agents'], queryFn: () => api().listAgents() })
   const { events, paused, setPaused, connected } = useRunEvents(id)
   const progress = useQuery({
     queryKey: ['progress', id],
     queryFn: () => api().getProgress(id),
+    meta: { silent: true },
     refetchInterval: (q) => (q.state.data?.status === 'running' ? 1000 : 4000),
   })
   const [tab, setTab] = useState('overview')
@@ -81,10 +84,19 @@ export function RunPage() {
   useEffect(() => {
     const s = run.data?.summary.status
     if (!s || lastStatus.current === s) return
+    const prev = lastStatus.current
     lastStatus.current = s
     const attention =
       s === 'completed' || s === 'failed' || s === 'awaiting_answers' || s === 'awaiting_approval' || s === 'blocked'
     if (!attention) return
+    if (!prev && (s === 'failed' || s === 'completed' || s === 'cancelled')) return
+    const storageKey = `forgeai.toast.run.${id}`
+    try {
+      if (sessionStorage.getItem(storageKey) === s) return
+      sessionStorage.setItem(storageKey, s)
+    } catch {
+      /* private mode */
+    }
     const msg =
       s === 'awaiting_answers'
         ? 'Run needs answers'
@@ -95,11 +107,13 @@ export function RunPage() {
             : s === 'failed'
               ? 'Run failed'
               : 'Run completed'
-    notify.info(msg)
+    const toastId = `run-${id}-status`
+    if (s === 'failed' || s === 'blocked') notify.error(msg, msg, toastId)
+    else notify.info(msg, toastId)
     if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-      new Notification('ForgeAI', { body: msg })
+      new Notification('ForgeAI', { body: msg, tag: toastId })
     }
-  }, [run.data?.summary.status])
+  }, [id, run.data?.summary.status])
 
   if (run.isLoading) {
     return (

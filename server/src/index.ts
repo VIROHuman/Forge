@@ -8,7 +8,8 @@ async function main() {
   if (!config.databaseUrl) {
     throw new Error('DATABASE_URL is required')
   }
-  if (!config.llmApiKey) {
+  const { needsGeminiKey } = await import('./llm/client.js')
+  if (needsGeminiKey() && !config.llmApiKey) {
     throw new Error('LLM_API_KEY is required. Add your Gemini API key to server/.env')
   }
   ensureDir(config.artifactsDir)
@@ -21,8 +22,8 @@ async function main() {
   app.listen(config.port, () => {
     logInfo(`ForgeAI API on http://localhost:${config.port}/api`, {
       db: true,
-      gen: config.genModel,
-      embed: config.embedModel,
+      gen: config.genModelChain,
+      embed: config.embedModelChain,
     })
   })
 }

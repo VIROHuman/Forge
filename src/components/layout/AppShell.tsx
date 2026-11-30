@@ -59,18 +59,18 @@ export function AppShell() {
     if (health.isError) {
       if (!warnedHealth.current) {
         warnedHealth.current = true
-        notify.error(health.error, 'Could not reach the API')
+        notify.error(health.error, 'Could not reach the API', 'health-api')
       }
       return
     }
     if (health.data && !health.data.db && !warnedHealth.current) {
       warnedHealth.current = true
-      notify.error('Database is offline. Check DATABASE_URL / Neon.')
+      notify.error('Database is offline. Check DATABASE_URL / Neon.', undefined, 'health-db')
       return
     }
     if (health.data && llm && !llm.reachable && !warnedHealth.current) {
       warnedHealth.current = true
-      notify.error('Gemini is unreachable. Check LLM_API_KEY and model names.')
+      notify.error('Gemini is unreachable. Check LLM_API_KEY and model names.', undefined, 'health-llm')
       return
     }
     if (health.data?.db && llm?.reachable) warnedHealth.current = false

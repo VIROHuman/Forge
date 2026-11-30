@@ -7,16 +7,17 @@ function messageOf(err: unknown, fallback: string) {
 }
 
 export const notify = {
-  success(message: string) {
-    toast.success(message)
+  success(message: string, id?: string) {
+    toast.success(message, { id: id ?? message })
   },
-  info(message: string) {
-    toast.info(message)
+  info(message: string, id?: string) {
+    toast.info(message, { id: id ?? message })
   },
-  warning(message: string) {
-    toast.warning(message)
+  warning(message: string, id?: string) {
+    toast.warning(message, { id: id ?? message })
   },
-  error(err: unknown, fallback = 'Something went wrong') {
-    toast.error(messageOf(err, fallback), { duration: 8000 })
+  error(err: unknown, fallback = 'Something went wrong', id?: string) {
+    const message = messageOf(err, fallback)
+    toast.error(message, { duration: 8000, id: id ?? message })
   },
 }

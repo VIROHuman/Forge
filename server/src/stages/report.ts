@@ -137,7 +137,7 @@ function renderMarkdown(
   lines.push(`# Quality report — ${rec.summary.name}`)
   lines.push('')
   lines.push(`**Final score:** ${pct(score)} (Wilson 95% CI ${pct(ci[0])}–${pct(ci[1])}; n is small).`)
-  lines.push(`Models: generator \`${config.genModel}\`, judge \`${config.judgeModel}\`.`)
+  lines.push(`Models: generator \`${config.genModelChain}\`, judge \`${config.judgeModelChain}\`, embed \`${config.embedModelChain}\`.`)
   lines.push(`Stage reached: **${rec.summary.currentStage}** (${rec.summary.status}).`)
   if (extras?.degradedReason) lines.push(`Degraded: ${extras.degradedReason}`)
   if (rec.embedFallback) lines.push('Retrieval fell back to **BM25-only**.')

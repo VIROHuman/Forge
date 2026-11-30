@@ -13,7 +13,7 @@ npm start              # API http://localhost:8080/api
 See the root README **Configuration & Security** section for env vars, anonymous client-id scoping (not login), and deploy notes.
 ```
 
-LLM defaults to local Ollama (`http://localhost:11434/v1`) with `GEN_MODEL=qwen2.5:7b-instruct`, `JUDGE_MODEL=llama3.1:8b`, `EMBED_MODEL=nomic-embed-text`. Point `LLM_BASE_URL` / `LLM_API_KEY` at Groq or OpenRouter to use a hosted Llama 3.1 8B. Set `LLM_MOCK=true` for offline tests.
+LLM defaults to Gemini (`GEN_MODEL` / `EMBED_MODEL`) with optional DeepSeek failover (`DEEPSEEK_API_KEY`, `deepseek:deepseek-flash`). Set keys in `.env`. Do not commit secrets.
 
 ```bash
 npm run forge -- --brief "..." --docs ./folder --unattended

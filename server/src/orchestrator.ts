@@ -465,7 +465,11 @@ export function createQueuedRun(opts: {
       profile: opts.options.profile ?? 'review',
       seeds: 0,
       temperatures: { judge: 0, classifier: 0 },
-      models: { gen: config.genModel, judge: config.judgeModel, embed: config.embedModel },
+      models: {
+        gen: config.genModelChain,
+        judge: config.judgeModelChain,
+        embed: config.embedModelChain,
+      },
       limits: {
         llmConcurrency: config.llmConcurrency,
         evalConcurrency: config.evalConcurrency,

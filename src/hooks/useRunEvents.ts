@@ -33,7 +33,6 @@ export function useRunEvents(runId: string | undefined) {
       es = new EventSource(url)
       es.onopen = () => {
         setConnected(true)
-        warned.current = false
       }
       const onData = (msg: MessageEvent) => {
         try {
@@ -55,7 +54,7 @@ export function useRunEvents(runId: string | undefined) {
         es?.close()
         if (!warned.current) {
           warned.current = true
-          notify.warning('Reconnecting… Runs continue in the background.')
+          notify.warning('Reconnecting… Runs continue in the background.', 'sse-reconnect')
         }
         retry = window.setTimeout(connectLive, 2000)
       }

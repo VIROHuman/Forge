@@ -18,23 +18,23 @@ async function main() {
     }
   }
   const llm = await pingLlm()
-  ok('llm reachable', llm, 'Set LLM_API_KEY and confirm GEN_MODEL is pulled/available')
+  ok('llm reachable', llm, 'Set LLM_API_KEY and/or DEEPSEEK_API_KEY')
   const client = createLiveClient()
   try {
     const r = await client.chat([{ role: 'user', content: 'ping' }])
-    ok('gen model', Boolean(r.text), `Pull or enable ${config.genModel}`)
+    ok('gen model', Boolean(r.text), `Chain ${config.genModelChain}`)
   } catch (e) {
-    ok('gen model', false, `GEN_MODEL ${config.genModel}: ${e instanceof Error ? e.message : e}`)
+    ok('gen model', false, `GEN_MODEL ${config.genModelChain}: ${e instanceof Error ? e.message : e}`)
   }
   try {
-    const r = await client.chat([{ role: 'user', content: 'ping' }], { model: config.judgeModel })
-    ok('judge model', Boolean(r.text), `JUDGE_MODEL ${config.judgeModel} missing`)
+    const r = await client.chat([{ role: 'user', content: 'ping' }], { model: config.judgeModel, role: 'judge' })
+    ok('judge model', Boolean(r.text), `JUDGE_MODEL ${config.judgeModelChain}`)
   } catch (e) {
     ok('judge model', false, `JUDGE_MODEL: ${e instanceof Error ? e.message : e}`)
   }
   try {
     const v = await client.embed(['dimension check'])
-    ok('embed model', v[0]?.length === 768, `EMBED_MODEL must return 768 dims (got ${v[0]?.length ?? 0})`)
+    ok('embed model', v[0]?.length === 768, `EMBED_MODEL ${config.embedModelChain} must return 768 dims (got ${v[0]?.length ?? 0})`)
   } catch (e) {
     ok('embed model', false, `EMBED_MODEL: ${e instanceof Error ? e.message : e}`)
   }

@@ -11,6 +11,11 @@ healthRouter.get('/health', async (_req, res) => {
   res.json({
     ok: db && reachable,
     db,
-    llm: { reachable, genModel: config.genModel, judgeModel: config.judgeModel, embedModel: config.embedModel },
+    llm: {
+      reachable,
+      genModel: config.genModelChain,
+      judgeModel: config.judgeModelChain,
+      embedModel: config.embedModelChain,
+    },
   })
 })

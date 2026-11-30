@@ -12,8 +12,8 @@ const client = new QueryClient({
     onError: (err, query) => {
       if (query.meta?.silent) return
       const key = String(query.queryKey[0] ?? '')
-      if (key === 'health' || key === 'stats') return
-      notify.error(err, 'Request failed')
+      if (key === 'health' || key === 'stats' || key === 'run' || key === 'progress' || key === 'questions') return
+      notify.error(err, 'Request failed', `query-${key}`)
     },
   }),
   defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } },
@@ -29,7 +29,7 @@ createRoot(document.getElementById('root')!).render(
     <QueryClientProvider client={client}>
       <BrowserRouter>
         <App />
-        <Toaster position="bottom-right" richColors closeButton />
+        <Toaster position="top-right" richColors closeButton visibleToasts={1} />
       </BrowserRouter>
     </QueryClientProvider>
   </StrictMode>,

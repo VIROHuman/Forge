@@ -3,6 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import dotenv from 'dotenv'
 import { z } from 'zod'
+import { formatChain, parseLlmModelsJson, parseModelList, type ModelRef } from './llm/modelRef.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 export const SERVER_ROOT = path.resolve(here, '..')
@@ -20,6 +21,9 @@ const EnvSchema = z.object({
   GEN_MODEL: z.string().min(1).default('gemini-3.1-flash-lite'),
   JUDGE_MODEL: z.string().min(1).default('gemini-3.1-flash-lite'),
   EMBED_MODEL: z.string().min(1).default('gemini-embedding-2'),
+  LLM_MODELS: z.string().optional().default(''),
+  DEEPSEEK_API_KEY: z.string().optional().default(''),
+  DEEPSEEK_BASE_URL: z.string().min(1).default('https://api.deepseek.com'),
   FRONTEND_ORIGIN: z.string().min(1).default('http://localhost:5173'),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(120),
@@ -65,6 +69,11 @@ function loadEnv() {
 
 const env = loadEnv()
 
+const fromJson = parseLlmModelsJson(env.LLM_MODELS)
+const genModels: ModelRef[] = fromJson?.gen ?? parseModelList(env.GEN_MODEL, 'gemini-3.1-flash-lite')
+const judgeModels: ModelRef[] = fromJson?.judge ?? parseModelList(env.JUDGE_MODEL, 'gemini-3.1-flash-lite')
+const embedModels: ModelRef[] = fromJson?.embed ?? parseModelList(env.EMBED_MODEL, 'gemini-embedding-2')
+
 export const config = {
   nodeEnv: env.NODE_ENV,
   port: env.PORT,
@@ -72,9 +81,17 @@ export const config = {
   databaseUrl: env.DATABASE_URL,
   llmBaseUrl: env.LLM_BASE_URL.replace(/\/$/, ''),
   llmApiKey: env.LLM_API_KEY,
-  genModel: env.GEN_MODEL,
-  judgeModel: env.JUDGE_MODEL,
-  embedModel: env.EMBED_MODEL,
+  deepseekApiKey: env.DEEPSEEK_API_KEY,
+  deepseekBaseUrl: env.DEEPSEEK_BASE_URL.replace(/\/$/, ''),
+  genModels,
+  judgeModels,
+  embedModels,
+  genModel: genModels[0]?.label ?? env.GEN_MODEL,
+  judgeModel: judgeModels[0]?.label ?? env.JUDGE_MODEL,
+  embedModel: embedModels[0]?.label ?? env.EMBED_MODEL,
+  genModelChain: formatChain(genModels),
+  judgeModelChain: formatChain(judgeModels),
+  embedModelChain: formatChain(embedModels),
   llmMock: false,
   artifactsDir: path.resolve(SERVER_ROOT, env.ARTIFACTS_DIR),
   promptsDir: path.join(SERVER_ROOT, 'prompts'),

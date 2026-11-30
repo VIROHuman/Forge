@@ -95,7 +95,7 @@ export async function judgeCase(
             refused: String(refused),
           },
           Residual,
-          { runId: rec.summary.id, stage: 'baseline', budget, model: config.judgeModel, temperature: 0 },
+          { runId: rec.summary.id, stage: 'baseline', budget, model: config.judgeModel, role: 'judge', temperature: 0 },
         )
         samples.push(data.correct && data.grounded)
         llmCorrect = data.correct

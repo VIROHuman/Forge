@@ -5,6 +5,7 @@ import { config } from '../config.js'
 import type { Stage } from '../types.js'
 import { extractFirstJson } from './extractJson.js'
 import { createLiveClient, type ChatMessage, type LlmClient } from './client.js'
+import type { LlmRole } from './modelRef.js'
 import { wrapScheduled } from './scheduler.js'
 import { BudgetExceeded, type RunBudget } from './budget.js'
 import { maybeRun } from '../db/store.js'
@@ -77,12 +78,14 @@ export async function generateJson<T>(
     stage?: Stage
     budget?: RunBudget
     model?: string
+    role?: LlmRole
     temperature?: number
     maxRepair?: number
   } = {},
 ): Promise<{ data: T; repaired: boolean; tokens: number; latencyMs: number }> {
   const prompt = renderPrompt(promptId, vars)
   const model = opts.model ?? config.genModel
+  const role = opts.role ?? (opts.model === config.judgeModel ? 'judge' : 'gen')
   const maxRepair = opts.maxRepair ?? 2
   const messages: ChatMessage[] = [
     {
@@ -96,6 +99,7 @@ export async function generateJson<T>(
   let tokens = 0
   let latencyMs = 0
   let lastErr = 'unknown'
+  let usedModel = model
 
   for (let attempt = 0; attempt <= maxRepair; attempt++) {
     haltLlm(opts.runId)
@@ -109,14 +113,17 @@ export async function generateJson<T>(
         temperature: opts.temperature ?? 0,
         json: true,
         signal: rec?.abort?.signal,
+        role,
       })
       text = res.text
+      usedModel = res.model ?? model
       tokens += res.tokens
       latencyMs += res.latencyMs
       opts.budget?.add(res.tokens)
     } catch (e) {
       if (e instanceof BudgetExceeded || e instanceof Cancelled || e instanceof Paused) throw e
       if (e instanceof Error && e.name === 'AbortError') throw new Cancelled()
+      if (e instanceof Error && /All models failed/.test(e.message)) throw e
       lastErr = e instanceof Error ? e.message : String(e)
       latencyMs += Date.now() - t0
       continue
@@ -132,7 +139,7 @@ export async function generateJson<T>(
         tokens,
         latencyMs,
         repaired,
-        model,
+        model: usedModel,
       })
       return { data, repaired, tokens, latencyMs }
     } catch (e) {
@@ -173,7 +180,7 @@ export async function generateText(
       { role: 'system', content: 'Be concise. Use only the supplied context.' },
       { role: 'user', content: prompt },
     ],
-    { model: opts.model ?? config.genModel, temperature: 0.1, signal: rec?.abort?.signal },
+    { model: opts.model ?? config.genModel, temperature: 0.1, signal: rec?.abort?.signal, role: 'gen' },
   )
   opts.budget?.add(res.tokens)
   pushLog(opts.runId, {
@@ -183,7 +190,7 @@ export async function generateText(
     tokens: res.tokens,
     latencyMs: res.latencyMs,
     repaired: false,
-    model: opts.model ?? config.genModel,
+    model: res.model ?? opts.model ?? config.genModel,
   })
   return res.text
 }
