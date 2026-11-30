@@ -15,6 +15,7 @@ const FILTERS: { id: string; label: string; value?: RunStatus }[] = [
   { id: 'awaiting_answers', label: 'Awaiting answers', value: 'awaiting_answers' },
   { id: 'awaiting_approval', label: 'Awaiting approval', value: 'awaiting_approval' },
   { id: 'blocked', label: 'Blocked', value: 'blocked' },
+  { id: 'paused', label: 'Paused', value: 'paused' },
   { id: 'completed', label: 'Completed', value: 'completed' },
   { id: 'failed', label: 'Failed', value: 'failed' },
 ]

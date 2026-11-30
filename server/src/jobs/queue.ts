@@ -3,7 +3,7 @@ import { config } from '../config.js'
 import { id } from '../util/text.js'
 import type { Stage } from '../types.js'
 
-export type JobKind = 'run' | 'regression' | 'resume'
+export type JobKind = 'run' | 'regression' | 'resume' | 'ingest'
 export type JobStatus = 'queued' | 'leased' | 'running' | 'paused' | 'done' | 'failed' | 'cancelled'
 
 export interface Job {

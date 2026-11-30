@@ -40,7 +40,11 @@ export interface ParsedDoc {
 const MAX_PDF_PAGES = 40
 const MAX_CSV_ROWS = 2000
 
-export async function parseFile(filePath: string, originalName?: string): Promise<ParsedDoc> {
+export async function parseFile(
+  filePath: string,
+  originalName?: string,
+  opts?: { maxPages?: number },
+): Promise<ParsedDoc> {
   const filename = originalName ?? path.basename(filePath)
   const type = detectType(filename) ?? 'txt'
   const buf = await fsp.readFile(filePath)
@@ -86,9 +90,10 @@ export async function parseFile(filePath: string, originalName?: string): Promis
       const r = await pdfParse(buf)
       let text = r.text || ''
       const pages = r.numpages
-      if (pages && pages > MAX_PDF_PAGES) {
-        warnings.push(`PDF truncated to first ${MAX_PDF_PAGES} pages of ${pages}`)
-        text = text.slice(0, Math.floor((text.length * MAX_PDF_PAGES) / pages))
+      const pageCap = opts?.maxPages ?? MAX_PDF_PAGES
+      if (pages && pages > pageCap) {
+        warnings.push(`PDF truncated to first ${pageCap} pages of ${pages}`)
+        text = text.slice(0, Math.floor((text.length * pageCap) / pages))
       }
       const charsPerPage = pages ? text.length / pages : text.length
       if (charsPerPage < 40) {

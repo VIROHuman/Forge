@@ -52,12 +52,23 @@ export function buildProgress(rec: RunRecord, extra?: Partial<RunProgress>): Run
   const prev = rec.progress?.overallPct ?? 0
   const next = Math.max(prev, overallPct(stage, frac))
   const paused =
-    rec.summary.status === 'awaiting_answers' || rec.summary.status === 'awaiting_approval' || rec.summary.status === 'blocked'
-      ? { reason: rec.summary.status as 'awaiting_answers' | 'awaiting_approval' | 'blocked' }
+    rec.summary.status === 'awaiting_answers' ||
+    rec.summary.status === 'awaiting_approval' ||
+    rec.summary.status === 'blocked' ||
+    rec.summary.status === 'paused'
+      ? { reason: rec.summary.status as 'awaiting_answers' | 'awaiting_approval' | 'blocked' | 'paused' }
       : null
-  const elapsed = rec.budget
+  const frozen = ['failed', 'cancelled', 'completed', 'paused', 'awaiting_answers', 'awaiting_approval', 'blocked'].includes(
+    rec.summary.status,
+  )
+  const liveElapsed = rec.budget
     ? rec.budget.seconds()
     : Math.max(0, (Date.now() - new Date(rec.summary.createdAt).getTime() - (rec.humanWaitMs ?? 0)) / 1000)
+  if (frozen) {
+    rec.budget?.pauseClock()
+    if (rec.elapsedFrozen == null) rec.elapsedFrozen = liveElapsed
+  }
+  const elapsed = frozen ? rec.elapsedFrozen! : liveElapsed
   const progress: RunProgress = {
     runId: rec.summary.id,
     status: rec.summary.status,

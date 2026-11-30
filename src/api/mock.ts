@@ -619,6 +619,11 @@ export const mockApi: ForgeApi = {
   async resume(id, action) {
     await wait(150)
     const run = getRun(id)
+    if (action === 'continue') {
+      setStatus(run, 'running', run.summary.currentStage, 'Resumed.', 'info')
+      playFrom(run, run.summary.currentStage)
+      return
+    }
     if (action === 'abort') {
       setStatus(run, 'cancelled', 'groundability', 'Run aborted at groundability.', 'error')
       return
@@ -638,6 +643,17 @@ export const mockApi: ForgeApi = {
     const list = timers.get(id) ?? []
     list.forEach((t) => clearTimeout(t))
     setStatus(run, 'cancelled', run.summary.currentStage, 'Cancelled by user.', 'warn')
+  },
+  async pauseRun(id) {
+    await wait(40)
+    const run = getRun(id)
+    const list = timers.get(id) ?? []
+    list.forEach((t) => clearTimeout(t))
+    timers.delete(id)
+    setStatus(run, 'paused', run.summary.currentStage, 'Paused.', 'warn')
+  },
+  async killRun(id) {
+    await this.cancelRun(id)
   },
   async getAgent(id) {
     await wait(60)

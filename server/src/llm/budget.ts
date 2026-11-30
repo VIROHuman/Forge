@@ -30,6 +30,11 @@ export class RunBudget {
     }
   }
 
+  freeze() {
+    this.pauseClock()
+    return this.seconds()
+  }
+
   seconds() {
     const extra = this.pauseAt != null ? Date.now() - this.pauseAt : 0
     return (Date.now() - this.started - this.pausedMs - extra) / 1000

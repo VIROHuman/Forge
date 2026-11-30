@@ -122,6 +122,8 @@ export const liveApi: ForgeApi = {
       body: JSON.stringify({ action }),
     }),
   cancelRun: (id) => req<void>(`/runs/${id}/cancel`, { method: 'POST' }),
+  pauseRun: (id) => req<void>(`/runs/${id}/pause`, { method: 'POST' }),
+  killRun: (id) => req<void>(`/runs/${id}/kill`, { method: 'POST' }),
   getAgent: (id) => req<AgentDefinition>(`/runs/${id}/agent`),
   getAgentVersions: (id) => req<AgentDefinition[]>(`/runs/${id}/agent/versions`),
   getEvals: (id, filters) => {

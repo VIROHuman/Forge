@@ -6,6 +6,7 @@ export const RunStatus = z.enum([
   'awaiting_answers',
   'awaiting_approval',
   'blocked',
+  'paused',
   'completed',
   'failed',
   'cancelled',
@@ -264,7 +265,7 @@ export interface RunProgress {
   etaSeconds: number | null
   currentActivity: string
   queuePosition: number | null
-  paused: { reason: 'awaiting_answers' | 'awaiting_approval' | 'blocked' } | null
+  paused: { reason: 'awaiting_answers' | 'awaiting_approval' | 'blocked' | 'paused' } | null
   liveTally?: { pass: number; fail: number; uncertain: number }
 }
 

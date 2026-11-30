@@ -1,9 +1,12 @@
 import { Router } from 'express'
+import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
 import multer from 'multer'
-import archiver from 'archiver'
 import { z } from 'zod'
+
+const require = createRequire(import.meta.url)
+const archiver = require('archiver') as typeof import('archiver')
 import { runDir } from '../artifacts.js'
 import { loadVisibleRun } from '../access.js'
 import { config } from '../config.js'
@@ -16,7 +19,7 @@ import {
   toDocInfo,
 } from '../db/store.js'
 import { sendError } from '../http.js'
-import { createQueuedRun, resumeAnswers, resumeApproval, resumeBlocked } from '../orchestrator.js'
+import { createQueuedRun, killRun, pauseRun, resumeAnswers, resumeApproval, resumeBlocked, resumeRun } from '../orchestrator.js'
 import { idempotencyLookup, idempotencyRemember, queueCounts, removeQueued } from '../jobs/queue.js'
 import { cancelJobsForRun } from '../jobs/queue.js'
 import { buildProgress } from '../progress.js'
@@ -189,6 +192,10 @@ runsRouter.get('/runs/:id/groundability', (req, res) => {
 runsRouter.post('/runs/:id/resume', (req, res) => {
   const rec = loadVisibleRun(req, res, true)
   if (!rec) return
+  if (rec.summary.status === 'paused' || req.body?.action === 'continue') {
+    void resumeRun(rec.summary.id, 20)
+    return res.json({ ok: true })
+  }
   const action = req.body?.action === 'abort' ? 'abort' : 'narrow'
   if (action === 'abort') setStatus(rec.summary.id, 'cancelled', 'groundability')
   else setStatus(rec.summary.id, 'running', 'generation')
@@ -196,12 +203,27 @@ runsRouter.post('/runs/:id/resume', (req, res) => {
   res.json({ ok: true })
 })
 
+runsRouter.post('/runs/:id/pause', (req, res) => {
+  const rec = loadVisibleRun(req, res, true)
+  if (!rec) return
+  pauseRun(rec.summary.id)
+  res.json({ ok: true })
+})
+
+runsRouter.post('/runs/:id/kill', (req, res) => {
+  const rec = loadVisibleRun(req, res, true)
+  if (!rec) return
+  killRun(rec.summary.id)
+  rec.waiters.answers?.()
+  rec.waiters.approval?.()
+  rec.waiters.resume?.('abort')
+  res.json({ ok: true })
+})
+
 runsRouter.post('/runs/:id/cancel', (req, res) => {
   const rec = loadVisibleRun(req, res, true)
   if (!rec) return
-  rec.abort?.abort()
-  setStatus(rec.summary.id, 'cancelled', rec.summary.currentStage)
-  void cancelJobsForRun(rec.summary.id)
+  killRun(rec.summary.id)
   rec.waiters.answers?.()
   rec.waiters.approval?.()
   rec.waiters.resume?.('abort')

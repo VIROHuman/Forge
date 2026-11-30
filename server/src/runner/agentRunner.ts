@@ -5,6 +5,7 @@ import { getLlm } from '../llm/generateJson.js'
 import { hybridSearch } from '../retrieval/hybrid.js'
 import { rewriteQuery } from '../retrieval/queryRewrite.js'
 import { executeTool } from '../tools/registry.js'
+import type { RunBudget } from '../llm/budget.js'
 import type { AgentDefinition, ChatResponse, Chunk } from '../types.js'
 import { ChatOutputSchema } from '../types.js'
 import { fuzzyIncludes } from '../util/text.js'
@@ -22,6 +23,9 @@ export async function runAgent(opts: {
   sessionId: string
   extraContext?: string
   skipRetrieval?: boolean
+  runId?: string
+  budget?: RunBudget
+  candidatePool?: number
 }): Promise<ChatResponse> {
   const t0 = Date.now()
   const toolCalls: { tool: string; args: unknown; result: unknown }[] = []
@@ -37,6 +41,9 @@ export async function runAgent(opts: {
         alpha: opts.agent.retrieval.hybridAlpha,
         minScore: opts.agent.retrieval.minScore,
         mode: opts.agent.retrieval.mode,
+        runId: opts.runId,
+        budget: opts.budget,
+        candidatePool: opts.candidatePool,
       })
   const retrievedBlock = hits
     .map((h, i) => `[#${i + 1} ${h.chunk.filename} ${h.chunk.id} score=${h.score.toFixed(3)}]\n${h.chunk.text}`)

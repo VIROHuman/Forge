@@ -116,8 +116,9 @@ export function wrapScheduled(inner: LlmClient): LlmClient {
       const signal = opts?.signal ?? llmContext.getStore()?.signal
       return schedule(() => inner.chat(messages, { ...opts, signal }), { signal })
     },
-    async embed(texts: string[]) {
-      return schedule(() => inner.embed(texts))
+    async embed(texts: string[], opts?: { signal?: AbortSignal }) {
+      const signal = opts?.signal ?? llmContext.getStore()?.signal
+      return schedule(() => inner.embed(texts, { signal }), { signal })
     },
   }
 }

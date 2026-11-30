@@ -6,7 +6,7 @@ import { LIMITS, config, evalMinFor, maxItersFor } from './config.js'
 import { safeStoredName } from './security/upload.js'
 import { getRun, persistRun, putRun, setStatus, type RunRecord } from './db/store.js'
 import { BudgetExceeded, RunBudget } from './llm/budget.js'
-import { Cancelled, emit, running } from './events.js'
+import { Cancelled, Paused, emit, running, throwIfStopped } from './events.js'
 import { applyNarrow, assessGroundability } from './stages/groundability.js'
 import { generateAgent } from './stages/generator.js'
 import { generateEvalSet } from './stages/evalgen.js'
@@ -16,7 +16,7 @@ import { runJudgeCalibration } from './stages/judgeCalibration.js'
 import { applyChange, buildIteration, proposePatches, scoreResults } from './stages/optimizer.js'
 import { writeReport } from './stages/report.js'
 import { runTournament } from './stages/tournament.js'
-import { enqueueJob } from './jobs/queue.js'
+import { cancelJobsForRun, enqueueJob, jobForRun } from './jobs/queue.js'
 import { buildProgress } from './progress.js'
 import type { AgentDefinition, RunOptions } from './types.js'
 import { id } from './util/text.js'
@@ -33,11 +33,21 @@ function gitCommit() {
 
 function ensureAbort(rec: RunRecord) {
   rec.abort ??= new AbortController()
-  if (rec.summary.status === 'cancelled') rec.abort.abort()
+  if (rec.killRequested || rec.summary.status === 'cancelled' || rec.summary.status === 'failed') rec.abort.abort()
 }
 
-function throwIfCancelled(rec: RunRecord) {
-  if (rec.summary.status === 'cancelled' || rec.abort?.signal.aborted) throw new Cancelled()
+function freezeElapsed(rec: RunRecord) {
+  rec.elapsedFrozen = rec.budget?.freeze() ?? rec.progress?.elapsedSeconds ?? 0
+}
+
+function haltRun(rec: RunRecord, status: 'failed' | 'cancelled', message: string) {
+  rec.killRequested = true
+  rec.userPaused = false
+  rec.abort?.abort()
+  freezeElapsed(rec)
+  void cancelJobsForRun(rec.summary.id)
+  setStatus(rec.summary.id, status, rec.summary.currentStage)
+  emit(rec, rec.summary.currentStage, message, status === 'failed' ? 'error' : 'warn', undefined, 'run_status')
 }
 
 function saveCheckpoint(rec: RunRecord) {
@@ -75,18 +85,18 @@ export async function executeRun(runId: string, docsFolder: string): Promise<'pa
   const maxIters = maxItersFor(rec.options.profile ?? 'review')
 
   try {
-    throwIfCancelled(rec)
+    throwIfStopped(rec)
     if (!rec.checkpoint.ingestDone) {
       setStatus(runId, 'running', 'intake')
-      running(rec, 'intake', 'Ingesting documents')
-      buildProgress(rec, { currentActivity: 'Ingesting documents', stageProgress: { done: 0, total: 1, unit: 'docs' } })
+      running(rec, 'intake', 'Parsing documents (no embeddings yet)')
+      buildProgress(rec, { currentActivity: 'Parsing documents', stageProgress: { done: 0, total: 1, unit: 'docs' } })
       await ingestFolder(rec, docsFolder, budget)
       rec.checkpoint.ingestDone = true
       saveCheckpoint(rec)
-      emit(rec, 'intake', `Parsed ${rec.docs.length} documents, ${rec.chunks.length} chunks.`, 'info', undefined, 'stage_completed')
+      emit(rec, 'intake', `Parsed ${rec.docs.length} documents, ${rec.chunks.length} chunks. Embeddings on retrieve.`, 'info', undefined, 'stage_completed')
     }
 
-    throwIfCancelled(rec)
+    throwIfStopped(rec)
     if (!rec.checkpoint.questionsDone) {
       running(rec, 'clarify', 'Drafting clarifying questions')
       await generateQuestions(rec, budget)
@@ -123,7 +133,7 @@ export async function executeRun(runId: string, docsFolder: string): Promise<'pa
       return 'paused'
     }
 
-    throwIfCancelled(rec)
+    throwIfStopped(rec)
     if (!rec.checkpoint.groundabilityDone) {
       running(rec, 'groundability', 'Checking groundability')
       const g = await assessGroundability(rec, budget)
@@ -144,7 +154,7 @@ export async function executeRun(runId: string, docsFolder: string): Promise<'pa
       saveCheckpoint(rec)
     }
 
-    throwIfCancelled(rec)
+    throwIfStopped(rec)
     if (!rec.checkpoint.generationDone) {
       running(rec, 'generation', 'Generating agent definition')
       await generateAgent(rec, budget, 1)
@@ -154,7 +164,7 @@ export async function executeRun(runId: string, docsFolder: string): Promise<'pa
     }
 
     let agent = rec.agents.at(-1)!
-    throwIfCancelled(rec)
+    throwIfStopped(rec)
     if (!rec.checkpoint.evalgenDone) {
       running(rec, 'evalgen', 'Generating eval set')
       await generateEvalSet(rec, budget)
@@ -207,7 +217,7 @@ export async function executeRun(runId: string, docsFolder: string): Promise<'pa
 
     let current = rec.agents.at(-1)!
     for (let n = 1; n <= maxIters; n++) {
-      throwIfCancelled(rec)
+      throwIfStopped(rec)
       if ((rec.checkpoint.iterationN ?? 0) >= n) continue
       running(rec, 'iteration', `Optimizer iteration ${n}`)
       const last = rec.results.filter((r) => r.iteration === n - 1)
@@ -300,36 +310,45 @@ export async function executeRun(runId: string, docsFolder: string): Promise<'pa
       saveCheckpoint(rec)
     }
 
-    throwIfCancelled(rec)
+    throwIfStopped(rec)
     running(rec, 'report', 'Writing report')
     const uncertain = rec.results.filter((r) => r.iteration === rec.iterations.at(-1)?.n && r.judgeUncertain).length
     writeReport(rec, budget, { tournament, calAccuracy: cal.accuracy, uncertain })
     rec.checkpoint.reportDone = true
+    freezeElapsed(rec)
     setStatus(runId, 'completed', 'report')
     buildProgress(rec, { currentActivity: 'Completed', stageProgress: { done: 1, total: 1, unit: 'steps' } })
     emit(rec, 'report', `Completed. Final score ${((rec.summary.finalScore ?? 0) * 100).toFixed(1)}%.`, 'info', undefined, 'run_status')
     persistRun(rec)
     return 'done'
   } catch (e) {
-    if (e instanceof Cancelled) {
-      setStatus(runId, 'cancelled', rec.summary.currentStage)
-      emit(rec, rec.summary.currentStage, 'Cancelled.', 'warn')
-      await writeWhateverReport(rec, budget, `Cancelled at ${rec.summary.currentStage}. Partial artifacts kept.`)
+    if (e instanceof Paused || rec.userPaused || rec.summary.status === 'paused') {
+      rec.userPaused = true
+      freezeElapsed(rec)
+      setStatus(runId, 'paused', rec.summary.currentStage)
+      emit(rec, rec.summary.currentStage, 'Paused. Elapsed time is frozen until you resume.', 'warn', undefined, 'run_status')
+      persistRun(rec)
+      return 'paused'
+    }
+    if (e instanceof Cancelled || rec.killRequested) {
+      freezeElapsed(rec)
+      rec.abort?.abort()
+      void cancelJobsForRun(runId)
+      setStatus(runId, rec.summary.status === 'failed' ? 'failed' : 'cancelled', rec.summary.currentStage)
+      emit(rec, rec.summary.currentStage, rec.summary.status === 'failed' ? 'Stopped after failure.' : 'Killed. All work stopped.', 'warn')
+      await writeWhateverReport(rec, budget, `Stopped at ${rec.summary.currentStage}.`)
       persistRun(rec)
       return 'done'
     }
     if (e instanceof BudgetExceeded) {
-      emit(rec, rec.summary.currentStage, e.message, 'warn')
+      haltRun(rec, 'failed', e.message)
       await writeWhateverReport(rec, budget, e.message)
-      setStatus(runId, 'completed', 'report')
-      emit(rec, 'report', 'Stopped on budget; partial report written.', 'warn')
       persistRun(rec)
       return 'done'
     }
     const msg = e instanceof Error ? e.message : String(e)
+    haltRun(rec, 'failed', msg)
     await writeWhateverReport(rec, budget, `Failed at ${rec.summary.currentStage}: ${msg}`)
-    setStatus(runId, 'failed', rec.summary.currentStage)
-    emit(rec, rec.summary.currentStage, msg, 'error')
     persistRun(rec)
     return 'done'
   }
@@ -337,13 +356,38 @@ export async function executeRun(runId: string, docsFolder: string): Promise<'pa
 
 export async function resumeRun(runId: string, priority = 10) {
   const rec = getRun(runId)
+  if (rec.summary.status === 'failed' || rec.summary.status === 'cancelled' || rec.killRequested) return
+  rec.userPaused = false
+  rec.elapsedFrozen = undefined
   rec.budget?.resumeClock()
   rec.abort = new AbortController()
-  if (['awaiting_answers', 'awaiting_approval', 'blocked', 'queued', 'failed'].includes(rec.summary.status) || rec.summary.status === 'running') {
+  const live = jobForRun(runId)
+  if (live && (live.status === 'running' || live.status === 'leased')) {
+    if (rec.summary.status === 'paused') setStatus(runId, 'running', rec.summary.currentStage)
+    persistRun(rec)
+    return
+  }
+  if (['awaiting_answers', 'awaiting_approval', 'blocked', 'queued', 'paused'].includes(rec.summary.status) || rec.summary.status === 'running') {
     if (rec.summary.status !== 'running') setStatus(runId, 'queued', rec.summary.currentStage)
   }
   await enqueueJob({ runId, kind: 'resume', priority, clientId: rec.clientId, stage: rec.summary.currentStage })
   void import('./jobs/worker.js').then((m) => m.startWorker())
+}
+
+export function pauseRun(runId: string) {
+  const rec = getRun(runId)
+  if (['completed', 'failed', 'cancelled'].includes(rec.summary.status)) return
+  rec.userPaused = true
+  freezeElapsed(rec)
+  setStatus(runId, 'paused', rec.summary.currentStage)
+  emit(rec, rec.summary.currentStage, 'Pause requested. The factory will stop after the current model call.', 'warn', undefined, 'run_status')
+  persistRun(rec)
+}
+
+export function killRun(runId: string) {
+  const rec = getRun(runId)
+  haltRun(rec, 'cancelled', 'Kill requested. All processing stopped.')
+  persistRun(rec)
 }
 
 export function resumeAnswers(runId: string) {
@@ -377,7 +421,7 @@ export function createQueuedRun(opts: {
   isDemo?: boolean
   clientId?: string
   priority?: number
-  kind?: 'run' | 'regression'
+  kind?: 'run' | 'regression' | 'ingest'
 }) {
   const runId = id('run')
   const dir = runDir(runId)
@@ -436,7 +480,7 @@ export function createQueuedRun(opts: {
   buildProgress(rec, { currentActivity: 'Queued', stageProgress: { done: 0, total: 1, unit: 'steps' } })
   void enqueueJob({
     runId,
-    kind: opts.kind ?? 'run',
+    kind: opts.kind ?? 'ingest',
     priority: opts.priority ?? 0,
     clientId: opts.clientId,
   })

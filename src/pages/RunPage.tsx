@@ -8,7 +8,7 @@ import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useRunEvents } from '@/hooks/useRunEvents'
-import { elapsed } from '@/lib/utils'
+import { formatElapsedSeconds } from '@/lib/utils'
 import { AgentTab } from '@/pages/run/AgentTab'
 import { ActivityLog } from '@/pages/run/ActivityLog'
 import { ClarifyWizard } from '@/pages/run/ClarifyWizard'
@@ -23,6 +23,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { notify } from '@/lib/notify'
+
+function summaryLive(s?: string) {
+  return s === 'running' || s === 'queued'
+}
 
 const TAB_FOR_STAGE: Record<Stage, string> = {
   intake: 'overview',
@@ -44,7 +48,7 @@ export function RunPage() {
     queryFn: () => api().getRun(id),
     refetchInterval: (q) => {
       const s = q.state.data?.summary.status
-      return s === 'running' || s === 'queued' ? 1500 : 4000
+      return s === 'running' || s === 'queued' ? 1500 : s === 'paused' ? 4000 : 8000
     },
   })
   const questions = useQuery({
@@ -57,18 +61,13 @@ export function RunPage() {
   const progress = useQuery({
     queryKey: ['progress', id],
     queryFn: () => api().getProgress(id),
-    refetchInterval: 2000,
+    refetchInterval: (q) => (q.state.data?.status === 'running' ? 1000 : 4000),
   })
   const [tab, setTab] = useState('overview')
-  const [now, setNow] = useState(Date.now())
   const [confirmCancel, setConfirmCancel] = useState(false)
+  const [confirmKill, setConfirmKill] = useState(false)
   const p = progress.data
   const lastStatus = useRef<string | undefined>(undefined)
-
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(t)
-  }, [])
 
   useEffect(() => {
     if (p?.overallPct != null && (summaryLive(run.data?.summary.status))) {
@@ -117,6 +116,9 @@ export function RunPage() {
 
   const { summary, docs } = run.data
   const live = summary.status === 'running' || summary.status === 'queued'
+  const canPause = summary.status === 'running'
+  const canResume = summary.status === 'paused'
+  const canKill = live || summary.status === 'paused' || summary.status === 'awaiting_answers' || summary.status === 'awaiting_approval'
   const tokensUsed = events.reduce((n, e) => n + (typeof e.data?.tokens === 'number' ? e.data.tokens : 0), 0)
   const tokenLimit = 120000
   const tokenPct = Math.min(100, (tokensUsed || (summary.finalScore ? 70 : 15)) )
@@ -129,7 +131,7 @@ export function RunPage() {
   async function cancel() {
     try {
       await api().cancelRun(id)
-      notify.info('Cancel requested. Partial results will be kept.')
+      notify.info('Run stopped. Partial results kept.')
       setConfirmCancel(false)
       qc.invalidateQueries({ queryKey: ['run', id] })
     } catch (e) {
@@ -137,9 +139,36 @@ export function RunPage() {
     }
   }
 
-function summaryLive(s?: string) {
-  return s === 'running' || s === 'queued'
-}
+  async function pause() {
+    try {
+      await api().pauseRun(id)
+      notify.info('Pause requested. Work stops after the current model call.')
+      qc.invalidateQueries({ queryKey: ['run', id] })
+    } catch (e) {
+      notify.error(e, 'Could not pause')
+    }
+  }
+
+  async function resumePaused() {
+    try {
+      await api().resume(id, 'continue')
+      notify.info('Resuming from checkpoint.')
+      qc.invalidateQueries({ queryKey: ['run', id] })
+    } catch (e) {
+      notify.error(e, 'Could not resume')
+    }
+  }
+
+  async function kill() {
+    try {
+      await api().killRun(id)
+      notify.warning('Agent killed. All processing stopped.')
+      setConfirmKill(false)
+      qc.invalidateQueries({ queryKey: ['run', id] })
+    } catch (e) {
+      notify.error(e, 'Could not kill the run')
+    }
+  }
 
   async function downloadZip() {
     try {
@@ -169,7 +198,8 @@ function summaryLive(s?: string) {
             ) : null}
           </div>
           <p className="text-sm text-muted-foreground">
-            {STAGE_LABEL[summary.currentStage]} · elapsed {elapsed(summary.createdAt, now)}
+            {STAGE_LABEL[summary.currentStage]} · elapsed{' '}
+            {formatElapsedSeconds(p?.elapsedSeconds ?? 0)}
             {p?.etaSeconds != null ? ` · ETA ${Math.round(p.etaSeconds / 60)} min` : ''}
             {p?.queuePosition ? ` · queue #${p.queuePosition}` : ''}
           </p>
@@ -181,6 +211,21 @@ function summaryLive(s?: string) {
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {canPause ? (
+            <Button variant="outline" onClick={pause} data-testid="pause-run">
+              Pause
+            </Button>
+          ) : null}
+          {canResume ? (
+            <Button variant="outline" onClick={resumePaused} data-testid="resume-run">
+              Resume
+            </Button>
+          ) : null}
+          {canKill ? (
+            <Button variant="outline" onClick={() => setConfirmKill(true)} data-testid="kill-run">
+              Kill agent
+            </Button>
+          ) : null}
           {live ? (
             <Button variant="outline" onClick={() => setConfirmCancel(true)} data-testid="cancel-run">
               Cancel
@@ -228,6 +273,20 @@ function summaryLive(s?: string) {
           <Progress value={p.overallPct} />
         </div>
       ) : null}
+      <Dialog open={confirmKill} onOpenChange={setConfirmKill}>
+        <DialogContent>
+          <DialogTitle>Kill this agent run?</DialogTitle>
+          <p className="mt-2 text-sm text-muted-foreground">
+            All model calls, queue work, and remaining stages stop immediately. This cannot be resumed.
+          </p>
+          <div className="mt-4 flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setConfirmKill(false)}>
+              Keep running
+            </Button>
+            <Button onClick={kill}>Kill agent</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
       <Dialog open={confirmCancel} onOpenChange={setConfirmCancel}>
         <DialogContent>
           <DialogTitle>Cancel this run?</DialogTitle>

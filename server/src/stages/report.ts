@@ -141,6 +141,7 @@ function renderMarkdown(
   lines.push(`Stage reached: **${rec.summary.currentStage}** (${rec.summary.status}).`)
   if (extras?.degradedReason) lines.push(`Degraded: ${extras.degradedReason}`)
   if (rec.embedFallback) lines.push('Retrieval fell back to **BM25-only**.')
+  else lines.push('Retrieval is **BM25-first**; embeddings are computed only for retrieved candidate chunks.')
   if (rec.judgeFallback) lines.push('Judge LLM was down; scores labelled **deterministic-only**.')
   lines.push('')
   if (rec.ingestionWarnings?.length) {

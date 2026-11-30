@@ -15,6 +15,15 @@ export function formatBytes(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+export function formatElapsedSeconds(total: number) {
+  const s = Math.max(0, Math.floor(total))
+  const m = Math.floor(s / 60)
+  const h = Math.floor(m / 60)
+  if (h) return `${h}h ${m % 60}m`
+  if (m) return `${m}m ${s % 60}s`
+  return `${s}s`
+}
+
 export function elapsed(fromIso: string, to = Date.now()) {
   const ms = Math.max(0, to - new Date(fromIso).getTime())
   const s = Math.floor(ms / 1000)

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import request from 'supertest'
 import { createApp } from '../app.js'
-import { createQueuedRun, resumeAnswers } from '../orchestrator.js'
+import { createQueuedRun, killRun, pauseRun, resumeAnswers } from '../orchestrator.js'
 import { getRun, resetStore } from '../db/store.js'
 import { setLlm } from '../llm/generateJson.js'
 import { createMockClient } from '../llm/mockLlm.js'
@@ -9,6 +9,7 @@ import { drainJobs, startWorker, stopWorker } from '../jobs/worker.js'
 import { setJobStatus, jobForRun } from '../jobs/queue.js'
 import { overallPct } from '../progress.js'
 import { buildProgress } from '../progress.js'
+import { RunBudget } from '../llm/budget.js'
 
 setLlm(createMockClient())
 
@@ -155,6 +156,28 @@ describe('lock, queue, jobs', () => {
 })
 
 describe('progress', () => {
+  it('pause and fail freeze elapsed; kill aborts work', async () => {
+    const id = createQueuedRun({
+      brief: 'Answer leave questions from the uploaded policy with citations always.',
+      files: files(),
+      options: { unattended: true, humanCheckpoint: false, tournament: false, budgetTokens: 1000, budgetSeconds: 30, profile: 'quick' },
+      clientId: CID,
+    })
+    const rec = getRun(id)
+    rec.budget = new RunBudget(1000, 30)
+    rec.budget.started = Date.now() - 4000
+    rec.summary.status = 'running'
+    pauseRun(id)
+    expect(getRun(id).summary.status).toBe('paused')
+    const frozen = buildProgress(getRun(id)).elapsedSeconds
+    await new Promise((r) => setTimeout(r, 250))
+    expect(buildProgress(getRun(id)).elapsedSeconds).toBe(frozen)
+    killRun(id)
+    expect(getRun(id).summary.status).toBe('cancelled')
+    expect(getRun(id).killRequested).toBe(true)
+    expect(getRun(id).abort?.signal.aborted).toBe(true)
+  })
+
   it('overall percent is monotonic across stages', () => {
     const stages = ['intake', 'clarify', 'requirements', 'groundability', 'generation', 'evalgen', 'baseline', 'iteration', 'report'] as const
     let last = -1

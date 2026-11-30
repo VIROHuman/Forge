@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { config } from '../config.js'
+import { config, ingestCaps } from '../config.js'
 import type { RunRecord } from '../db/store.js'
 import type { RunBudget } from '../llm/budget.js'
 import { generateJson } from '../llm/generateJson.js'
@@ -10,7 +10,7 @@ import { pLimit } from '../util/plimit.js'
 import { buildProgress } from '../progress.js'
 import { emit } from '../events.js'
 import { persistRun } from '../db/store.js'
-import { Cancelled } from '../events.js'
+import { throwIfStopped } from '../events.js'
 
 const Residual = z.object({ correct: z.boolean(), grounded: z.boolean(), notes: z.string() })
 
@@ -54,6 +54,9 @@ export async function judgeCase(
     chunks: rec.chunks,
     docsDir,
     sessionId: `eval-${c.id}`,
+    runId: rec.summary.id,
+    budget,
+    candidatePool: ingestCaps(rec.options.profile ?? 'review').candidatePool,
   })
   const refused = deterministicRefusal(resp.answer, resp.refused)
   const recall = keyFactRecall(resp.answer, c.expected.keyFacts)
@@ -159,6 +162,8 @@ export async function judgeCase(
       docsDir,
       sessionId: `oracle-${c.id}`,
       extraContext: gold,
+      runId: rec.summary.id,
+      budget,
     })
     const oracleOk =
       keyFactRecall(oracle.answer, c.expected.keyFacts) >= 0.45 && !deterministicRefusal(oracle.answer, oracle.refused)
@@ -200,7 +205,7 @@ export async function evalAgent(
   await Promise.all(
     pending.map((c, idx) =>
       limit(async () => {
-        if (rec.summary.status === 'cancelled' || rec.abort?.signal.aborted) throw new Cancelled()
+        throwIfStopped(rec)
         const t0 = Date.now()
         const r = await judgeCase(rec, agent, c, iteration, budget, docsDir)
         latencies.push(Date.now() - t0)

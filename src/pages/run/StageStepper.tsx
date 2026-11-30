@@ -14,7 +14,7 @@ function stateOf(stage: Stage, current: Stage, status: RunStatus): 'pending' | '
   }
   if (i === c) {
     if (status === 'completed') return 'done'
-    if (status === 'awaiting_answers' || status === 'awaiting_approval') return 'warning'
+    if (status === 'awaiting_answers' || status === 'awaiting_approval' || status === 'paused') return 'warning'
     if (status === 'blocked') return 'blocked'
     if (status === 'failed') return 'failed'
     return 'running'

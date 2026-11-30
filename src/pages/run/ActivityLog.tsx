@@ -54,7 +54,7 @@ export function ActivityLog({
         </div>
         <Button size="sm" variant="ghost" className="ml-auto" onClick={onTogglePause} data-testid="log-pause">
           {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-          {paused ? 'Resume scroll' : 'Pause'}
+          {paused ? 'Resume log' : 'Pause log'}
         </Button>
       </div>
       {open ? (

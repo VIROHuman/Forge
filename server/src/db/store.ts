@@ -56,6 +56,9 @@ export interface RunRecord {
   budget?: RunBudget
   humanWaitMs?: number
   docsFolder?: string
+  userPaused?: boolean
+  killRequested?: boolean
+  elapsedFrozen?: number
 }
 
 const runs = new Map<string, RunRecord>()
@@ -209,6 +212,9 @@ export async function persistRun(rec: RunRecord) {
     runConfig: rec.runConfig,
     embedFallback: rec.embedFallback,
     judgeFallback: rec.judgeFallback,
+    elapsedFrozen: rec.elapsedFrozen,
+    userPaused: rec.userPaused,
+    killRequested: rec.killRequested,
   }
   await pool.query(
     `insert into runs (id, name, brief, status, current_stage, created_at, is_demo, client_id, payload)
@@ -332,6 +338,9 @@ export async function loadFromPostgres() {
       runConfig: payload.runConfig,
       embedFallback: payload.embedFallback,
       judgeFallback: payload.judgeFallback,
+      elapsedFrozen: payload.elapsedFrozen,
+      userPaused: payload.userPaused,
+      killRequested: payload.killRequested,
       abort: new AbortController(),
     }
     runs.set(rec.summary.id, rec)

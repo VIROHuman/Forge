@@ -7,6 +7,7 @@ const map: Record<RunStatus, { label: string; tone: 'pass' | 'warn' | 'fail' | '
   awaiting_answers: { label: 'Awaiting answers', tone: 'warn' },
   awaiting_approval: { label: 'Awaiting approval', tone: 'warn' },
   blocked: { label: 'Blocked', tone: 'fail' },
+  paused: { label: 'Paused', tone: 'warn' },
   completed: { label: 'Completed', tone: 'pass' },
   failed: { label: 'Failed', tone: 'fail' },
   cancelled: { label: 'Cancelled', tone: 'default' },

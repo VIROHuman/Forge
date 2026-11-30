@@ -17,7 +17,7 @@ export interface LlmClient {
     messages: ChatMessage[],
     opts?: { model?: string; temperature?: number; json?: boolean; signal?: AbortSignal },
   ): Promise<LlmResult>
-  embed(texts: string[]): Promise<number[][]>
+  embed(texts: string[], opts?: { signal?: AbortSignal }): Promise<number[][]>
 }
 
 function apiRoot() {
@@ -78,12 +78,13 @@ export function createLiveClient(): LlmClient {
         latencyMs: Date.now() - t0,
       }
     },
-    async embed(texts) {
+    async embed(texts, opts) {
       if (!config.llmApiKey) throw new Error('LLM_API_KEY is missing. Add your Gemini API key to server/.env')
       const model = config.embedModel
       const res = await fetch(`${apiRoot()}/models/${encodeURIComponent(model)}:batchEmbedContents`, {
         method: 'POST',
         headers: geminiHeaders(),
+        signal: opts?.signal,
         body: JSON.stringify({
           requests: texts.map((text) => ({
             model: `models/${model}`,

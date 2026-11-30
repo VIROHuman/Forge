@@ -14,9 +14,16 @@ export function emit(
   persistRun(rec)
 }
 
+export function throwIfStopped(rec: RunRecord) {
+  if (rec.killRequested || rec.summary.status === 'cancelled' || rec.summary.status === 'failed' || rec.abort?.signal.aborted) {
+    throw new Cancelled()
+  }
+  if (rec.userPaused || rec.summary.status === 'paused') throw new Paused()
+}
+
 export function running(rec: RunRecord, stage: Stage, message: string) {
-  if (rec.summary.status === 'cancelled') throw new Cancelled()
-  if (!['awaiting_answers', 'awaiting_approval', 'blocked', 'completed', 'failed'].includes(rec.summary.status)) {
+  throwIfStopped(rec)
+  if (!['awaiting_answers', 'awaiting_approval', 'blocked', 'completed', 'failed', 'paused'].includes(rec.summary.status)) {
     setStatus(rec.summary.id, 'running', stage)
   } else {
     rec.summary.currentStage = stage
@@ -28,5 +35,12 @@ export class Cancelled extends Error {
   constructor() {
     super('Run cancelled')
     this.name = 'Cancelled'
+  }
+}
+
+export class Paused extends Error {
+  constructor() {
+    super('Run paused')
+    this.name = 'Paused'
   }
 }

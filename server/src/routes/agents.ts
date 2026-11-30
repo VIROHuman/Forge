@@ -55,6 +55,7 @@ agentsRouter.post('/agents/:id/chat', llmLimiter, async (req, res) => {
         chunks: hit.run.chunks,
         docsDir,
         sessionId,
+        runId: hit.run.summary.id,
       }),
     )
     if (config.lockMode === 'smart' && schedulerMeta().busy) out.degraded = true

@@ -7,6 +7,18 @@ import { extractFirstJson } from './extractJson.js'
 import { createLiveClient, type ChatMessage, type LlmClient } from './client.js'
 import { wrapScheduled } from './scheduler.js'
 import { BudgetExceeded, type RunBudget } from './budget.js'
+import { maybeRun } from '../db/store.js'
+import { Cancelled, Paused } from '../events.js'
+
+function haltLlm(runId?: string) {
+  if (!runId) return
+  const rec = maybeRun(runId)
+  if (!rec) return
+  if (rec.killRequested || rec.summary.status === 'cancelled' || rec.summary.status === 'failed' || rec.abort?.signal.aborted) {
+    throw new Cancelled()
+  }
+  if (rec.userPaused || rec.summary.status === 'paused') throw new Paused()
+}
 
 export interface CallLog {
   ts: string
@@ -86,17 +98,25 @@ export async function generateJson<T>(
   let lastErr = 'unknown'
 
   for (let attempt = 0; attempt <= maxRepair; attempt++) {
+    haltLlm(opts.runId)
     opts.budget?.assert()
     const t0 = Date.now()
     let text = ''
     try {
-      const res = await getLlm().chat(messages, { model, temperature: opts.temperature ?? 0, json: true })
+      const rec = opts.runId ? maybeRun(opts.runId) : undefined
+      const res = await getLlm().chat(messages, {
+        model,
+        temperature: opts.temperature ?? 0,
+        json: true,
+        signal: rec?.abort?.signal,
+      })
       text = res.text
       tokens += res.tokens
       latencyMs += res.latencyMs
       opts.budget?.add(res.tokens)
     } catch (e) {
-      if (e instanceof BudgetExceeded) throw e
+      if (e instanceof BudgetExceeded || e instanceof Cancelled || e instanceof Paused) throw e
+      if (e instanceof Error && e.name === 'AbortError') throw new Cancelled()
       lastErr = e instanceof Error ? e.message : String(e)
       latencyMs += Date.now() - t0
       continue
@@ -145,13 +165,15 @@ export async function generateText(
   opts: { runId?: string; stage?: Stage; budget?: RunBudget; model?: string } = {},
 ) {
   const prompt = renderPrompt(promptId, vars)
+  haltLlm(opts.runId)
   opts.budget?.assert()
+  const rec = opts.runId ? maybeRun(opts.runId) : undefined
   const res = await getLlm().chat(
     [
       { role: 'system', content: 'Be concise. Use only the supplied context.' },
       { role: 'user', content: prompt },
     ],
-    { model: opts.model ?? config.genModel, temperature: 0.1 },
+    { model: opts.model ?? config.genModel, temperature: 0.1, signal: rec?.abort?.signal },
   )
   opts.budget?.add(res.tokens)
   pushLog(opts.runId, {

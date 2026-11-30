@@ -33,8 +33,10 @@ export interface ForgeApi {
   putRequirements(runId: string, req: Requirements): Promise<void>
   approveRequirements(runId: string): Promise<void>
   getGroundability(runId: string): Promise<GroundabilityReport>
-  resume(runId: string, action: 'narrow' | 'abort'): Promise<void>
+  resume(runId: string, action: 'narrow' | 'abort' | 'continue'): Promise<void>
   cancelRun(runId: string): Promise<void>
+  pauseRun(runId: string): Promise<void>
+  killRun(runId: string): Promise<void>
   getAgent(runId: string): Promise<AgentDefinition>
   getAgentVersions(runId: string): Promise<AgentDefinition[]>
   getEvals(

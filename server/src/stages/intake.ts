@@ -2,16 +2,15 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
 import { writeJson, writeText, runDir } from '../artifacts.js'
-import { LIMITS } from '../config.js'
+import { LIMITS, ingestCaps } from '../config.js'
 import { persistChunks } from '../db/store.js'
 import { chunkText } from '../ingest/chunker.js'
 import { parseFile, walkFiles } from '../ingest/parsers.js'
 import { buildProgress } from '../progress.js'
-import { emit } from '../events.js'
+import { emit, throwIfStopped } from '../events.js'
 import { profileDoc } from '../ingest/profile.js'
 import { generateJson } from '../llm/generateJson.js'
 import type { RunBudget } from '../llm/budget.js'
-import { embedTexts } from '../llm/embeddings.js'
 import type { Chunk, Question, Requirements } from '../types.js'
 import { QuestionSchema, RequirementsSchema } from '../types.js'
 import { id, truncateQuestions } from '../util/text.js'
@@ -29,7 +28,8 @@ const SAFETY_REFUSALS = [
   { id: 'safe-legal', text: 'Legal or medical advice beyond quoting a documented policy' },
 ]
 
-export async function ingestFolder(rec: RunRecord, folder: string, budget: RunBudget) {
+export async function ingestFolder(rec: RunRecord, folder: string, _budget: RunBudget) {
+  const caps = ingestCaps(rec.options.profile ?? 'review')
   const files = walkFiles(folder)
   const dest = path.join(runDir(rec.summary.id), 'docs')
   fs.mkdirSync(dest, { recursive: true })
@@ -38,15 +38,23 @@ export async function ingestFolder(rec: RunRecord, folder: string, budget: RunBu
   const seen = new Set<string>()
   rec.ingestionWarnings = rec.ingestionWarnings ?? []
   let done = 0
+  let truncatedRun = false
   for (const f of files) {
+    throwIfStopped(rec)
     done++
     buildProgress(rec, {
-      currentActivity: `Ingesting ${f.rel}`,
+      currentActivity: `Parsing ${f.rel}`,
       stageProgress: { done, total: Math.max(files.length, 1), unit: 'docs' },
     })
+    if (chunks.length >= caps.maxChunksPerRun) {
+      truncatedRun = true
+      rec.ingestionWarnings.push(`Stopped after ${caps.maxChunksPerRun} chunks (run cap). Remaining files skipped.`)
+      emit(rec, 'intake', rec.ingestionWarnings.at(-1)!, 'warn')
+      break
+    }
     const stored = f.rel.replace(/[\\/]/g, '__')
     fs.copyFileSync(f.abs, path.join(dest, stored))
-    const parsed = await parseFile(f.abs, stored)
+    const parsed = await parseFile(f.abs, stored, { maxPages: caps.maxPdfPages })
     if (parsed.unreadable || !parsed.text.trim()) {
       rec.ingestionWarnings.push(`${stored}: ${parsed.warnings.join('; ') || 'unreadable'}`)
       emit(rec, 'intake', rec.ingestionWarnings.at(-1)!, 'warn')
@@ -61,17 +69,24 @@ export async function ingestFolder(rec: RunRecord, folder: string, budget: RunBu
     }
     seen.add(parsed.hash)
     if (parsed.warnings.length) rec.ingestionWarnings.push(...parsed.warnings.map((w) => `${stored}: ${w}`))
-    const parts = chunkText(parsed.text, 800, 120)
-    const profile = profileDoc(parsed, parts.length)
-    let vecs: number[][] = []
-    try {
-      vecs = await embedTexts(parts, budget)
-    } catch (e) {
-      rec.embedFallback = 'bm25'
-      rec.ingestionWarnings.push(`Embeddings unavailable (${e instanceof Error ? e.message : 'error'}); using BM25-only retrieval.`)
+    let text = parsed.text
+    if (text.length > caps.maxCharsPerDoc) {
+      text = text.slice(0, caps.maxCharsPerDoc)
+      rec.ingestionWarnings.push(`${stored}: truncated to ${caps.maxCharsPerDoc} characters`)
       emit(rec, 'intake', rec.ingestionWarnings.at(-1)!, 'warn')
-      vecs = parts.map(() => [])
     }
+    let parts = chunkText(text, 800, 120)
+    if (parts.length > caps.maxChunksPerDoc) {
+      parts = parts.slice(0, caps.maxChunksPerDoc)
+      rec.ingestionWarnings.push(`${stored}: kept first ${caps.maxChunksPerDoc} chunks`)
+      emit(rec, 'intake', rec.ingestionWarnings.at(-1)!, 'warn')
+    }
+    const room = caps.maxChunksPerRun - chunks.length
+    if (parts.length > room) {
+      parts = parts.slice(0, room)
+      truncatedRun = true
+    }
+    const profile = profileDoc({ ...parsed, text }, parts.length)
     for (let i = 0; i < parts.length; i++) {
       chunks.push({
         id: id('chk'),
@@ -80,16 +95,26 @@ export async function ingestFolder(rec: RunRecord, folder: string, budget: RunBu
         filename: stored,
         text: parts[i],
         index: i,
-        embedding: vecs[i] ?? [],
+        embedding: [],
       })
     }
     docs.push(profile)
+  }
+  if (truncatedRun && !rec.ingestionWarnings.some((w) => /run cap/.test(w))) {
+    rec.ingestionWarnings.push(`Chunk run cap ${caps.maxChunksPerRun} reached. Retrieval uses BM25 first; embeddings run only on retrieved candidates.`)
+    emit(rec, 'intake', rec.ingestionWarnings.at(-1)!, 'warn')
   }
   rec.docs = docs
   rec.chunks = chunks
   writeJson(rec.summary.id, 'doc_profiles.json', docs.map(({ text, ...rest }) => rest))
   writeText(rec.summary.id, 'ingestion_warnings.txt', (rec.ingestionWarnings ?? []).join('\n'))
   await persistChunks(rec.summary.id, chunks)
+  emit(
+    rec,
+    'intake',
+    `Parsed ${docs.length} documents, ${chunks.length} chunks. Embeddings deferred until retrieval.`,
+    'info',
+  )
   return { docs, chunks }
 }
 

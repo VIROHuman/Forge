@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { writeJson } from '../artifacts.js'
-import { LIMITS } from '../config.js'
+import { LIMITS, ingestCaps } from '../config.js'
 import type { RunRecord } from '../db/store.js'
 import type { RunBudget } from '../llm/budget.js'
 import { generateJson } from '../llm/generateJson.js'
@@ -52,6 +52,9 @@ async function scoreTopic(rec: RunRecord, topic: Topic, budget: RunBudget): Prom
     alpha: 0.5,
     minScore: 0,
     mode: 'hybrid',
+    runId: rec.summary.id,
+    budget,
+    candidatePool: ingestCaps(rec.options.profile ?? 'review').candidatePool,
   })
   const evidence = hits.slice(0, 3).map((h) => ({ doc: h.chunk.filename, snippet: h.chunk.text.slice(0, 280) }))
   const best = hits[0]?.score ?? 0

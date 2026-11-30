@@ -130,6 +130,16 @@ export function maxItersFor(profile: RunProfile = 'review') {
   return LIMITS.maxIterations
 }
 
+export function ingestCaps(profile: RunProfile = 'review') {
+  if (profile === 'quick') {
+    return { maxPdfPages: 20, maxChunksPerDoc: 40, maxChunksPerRun: 160, maxCharsPerDoc: 80_000, candidatePool: 16 }
+  }
+  if (profile === 'full') {
+    return { maxPdfPages: 60, maxChunksPerDoc: 120, maxChunksPerRun: 600, maxCharsPerDoc: 240_000, candidatePool: 32 }
+  }
+  return { maxPdfPages: 40, maxChunksPerDoc: 80, maxChunksPerRun: 400, maxCharsPerDoc: 160_000, candidatePool: 24 }
+}
+
 export function ensureDir(dir: string) {
   fs.mkdirSync(dir, { recursive: true })
 }
