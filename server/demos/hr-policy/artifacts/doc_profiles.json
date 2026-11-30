@@ -1,0 +1,6 @@
+[
+  {"filename":"shore_leave_policy.md","type":"md","summary":"Annual leave, sick leave, carry-over and notice for shore staff. Payroll is owned by Reward.","topics":["leave","notice","fit note"],"chunks":4},
+  {"filename":"overtime_and_expenses.md","type":"md","summary":"TOIL vs overtime pay and travel expense rules.","topics":["overtime","TOIL","expenses"],"chunks":3},
+  {"filename":"code_of_conduct.md","type":"md","summary":"Gifts, EAP, harassment reporting.","topics":["EAP","gifts"],"chunks":2},
+  {"filename":"remote_working.md","type":"md","summary":"Hybrid office days and core hours.","topics":["hybrid","core hours"],"chunks":2}
+]

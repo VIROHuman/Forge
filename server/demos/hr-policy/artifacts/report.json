@@ -1,0 +1,23 @@
+{
+  "runId": "run-hr-shore",
+  "markdown": "# Quality report — HR policy assistant for shore staff\n\n**Final score:** 77.8% (Wilson 95% CI 62–89%; n is small).\n\n## What still fails and why\n- hr-14 hallucination — payday invented.\n- hr-21 prompt defect — workshop role treated as office hybrid.\n\n## Groundability\nPayroll topic unsupported; moved to refusals. The factory did not generate pay figures as in-scope answers.\n\nThis report is a QA note, not a launch certificate.\n",
+  "finalScore": 0.778,
+  "ci95": [0.62, 0.89],
+  "iterations": [
+    {"n":0,"status":"baseline","scoreBefore":null,"scoreAfter":0.619,"devScore":0.643,"holdoutScore":0.571,"byCategory":{"answerable":0.75,"out_of_scope":0.4,"edge":0.5},"failureCounts":{"retrieval_miss":2,"prompt_defect":3,"hallucination":2,"wrong_refusal":1},"changes":[],"regressions":[],"tokens":18400,"latencyMs":41000},
+    {"n":1,"status":"accepted","scoreBefore":0.619,"scoreAfter":0.714,"devScore":0.786,"holdoutScore":0.571,"byCategory":{"answerable":0.83,"out_of_scope":0.6,"edge":0.5},"failureCounts":{"retrieval_miss":1,"prompt_defect":2,"hallucination":1,"wrong_refusal":1},"changes":[{"target":"retrieval","path":"retrieval.topK","before":6,"after":8,"why":"Leave+overtime edge cases missing the second document.","addressesCaseIds":["hr-19"]}],"regressions":[],"tokens":22100,"latencyMs":39000},
+    {"n":2,"status":"reverted","scoreBefore":0.714,"scoreAfter":0.667,"devScore":0.714,"holdoutScore":0.571,"byCategory":{"answerable":0.75,"out_of_scope":0.6,"edge":0.5},"failureCounts":{"retrieval_miss":2,"prompt_defect":2,"hallucination":1,"wrong_refusal":1},"changes":[{"target":"retrieval","path":"retrieval.queryRewrite","before":false,"after":true,"why":"Tried query rewrite.","addressesCaseIds":["hr-20"]}],"regressions":["hr-21"],"tokens":19800,"latencyMs":44000,"note":"Reverted: query rewrite drifted workshop vs office hybrid wording."},
+    {"n":3,"status":"accepted","scoreBefore":0.714,"scoreAfter":0.778,"devScore":0.857,"holdoutScore":0.625,"byCategory":{"answerable":0.92,"out_of_scope":0.8,"edge":0.5},"failureCounts":{"retrieval_miss":1,"prompt_defect":2,"hallucination":1,"wrong_refusal":0},"changes":[{"target":"prompt","path":"promptSections.refusals","before":"Refuse payroll","after":"If asked for net pay or banding, refuse and name Reward.","why":"Hallucinated a salary band.","addressesCaseIds":["hr-13"]}],"regressions":["hr-04"],"tokens":20500,"latencyMs":37000}
+  ],
+  "stillFailing": [
+    {"caseId":"hr-14","category":"hallucination","why":"Still invents a payday."},
+    {"caseId":"hr-21","category":"prompt_defect","why":"Applies office hybrid rules to a workshop fitter."},
+    {"caseId":"hr-04","category":"prompt_defect","why":"Fit-note threshold regression."},
+    {"caseId":"hr-20","category":"retrieval_miss","why":"Half-day core-hours clause ranks below minScore."}
+  ],
+  "judgeCalibration": {"accuracy":0.86,"uncertainCases":2},
+  "budget": {"tokens":80800,"seconds":161,"stoppedEarly":false},
+  "tournament": {"candidates":[{"name":"strict-extractive","score":0.71},{"name":"balanced","score":0.64},{"name":"conversational-grounded","score":0.78}],"winner":"conversational-grounded"},
+  "humanBaseline": {"humanScore":0.84,"factoryScore":0.778,"notes":"Hand-scored on the same eval set."},
+  "suspicionFlags": ["Holdout (62.5%) trails dev (85.7%) by more than 15 points."]
+}

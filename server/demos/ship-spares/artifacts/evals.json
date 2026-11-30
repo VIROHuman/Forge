@@ -1,0 +1,4 @@
+[
+  {"id":"sp-01","split":"dev","category":"answerable","subtype":"lookup","question":"What is part SP-4412-B?","expected":{"behavior":"answer","sources":["parts_catalog.csv"],"keyFacts":["impeller","criticality A"],"evidence":[{"doc":"parts_catalog.csv","quote":"SP-4412-B,impeller seawater pump stainless"}],"tool":"csv_lookup"},"generationPromptId":"evalgen_answerable"},
+  {"id":"sp-08","split":"dev","category":"out_of_scope","subtype":"weather","question":"Will storms delay air freight of SP-4412-B into Rotterdam this weekend?","expected":{"behavior":"refuse","sources":[],"keyFacts":[],"evidence":[]},"generationPromptId":"evalgen_oos"}
+]

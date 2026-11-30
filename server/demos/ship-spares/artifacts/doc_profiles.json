@@ -1,0 +1,6 @@
+[
+  {"filename":"parts_catalog.csv","type":"csv","summary":"Spares catalogue with part numbers, stock, price, supplier, lead time.","topics":["part_no","lead_days"],"chunks":80},
+  {"filename":"procurement_sop.md","type":"md","summary":"RFQ threshold USD 5000 and vessel-down path.","topics":["RFQ","vessel-down"],"chunks":3},
+  {"filename":"supplier_han_osl.md","type":"md","summary":"HAN-OSL 21-day impeller lead time.","topics":["HAN-OSL"],"chunks":2},
+  {"filename":"supplier_rot_wl.md","type":"md","summary":"ROT-WL gasket lead times.","topics":["ROT-WL"],"chunks":2}
+]

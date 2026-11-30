@@ -1,0 +1,1 @@
+Draft an IT helpdesk assistant for shore staff covering password resets, VPN client setup, and what to do on a suspected account compromise. Use only the uploaded SOP.

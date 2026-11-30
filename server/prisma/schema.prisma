@@ -1,0 +1,105 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [vector]
+}
+
+model Run {
+  id           String     @id
+  name         String
+  brief        String
+  status       String
+  currentStage String     @map("current_stage")
+  createdAt    DateTime   @default(now()) @map("created_at")
+  isDemo       Boolean    @default(false) @map("is_demo")
+  clientId     String?    @map("client_id")
+  payload      Json       @default("{}")
+  documents    Document[]
+  chunks       Chunk[]
+  events       RunEvent[]
+
+  @@index([status])
+  @@index([clientId])
+  @@map("runs")
+}
+
+model Document {
+  id       String @id
+  runId    String @map("run_id")
+  filename String
+  type     String
+  profile  Json
+  run      Run    @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@index([runId])
+  @@map("documents")
+}
+
+model Chunk {
+  id         String                       @id
+  runId      String                       @map("run_id")
+  docId      String                       @map("doc_id")
+  filename   String
+  chunkIndex Int                          @map("chunk_index")
+  text       String
+  embedding  Unsupported("vector(768)")?
+  run        Run                          @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@index([runId])
+  @@map("chunks")
+}
+
+model RunEvent {
+  id      BigInt   @id @default(autoincrement())
+  runId   String   @map("run_id")
+  ts      DateTime @default(now())
+  stage   String
+  level   String
+  outcome String?
+  message String
+  data    Json?
+  run     Run      @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@index([runId, id])
+  @@map("run_events")
+}
+
+model LlmCall {
+  id        BigInt   @id @default(autoincrement())
+  runId     String   @map("run_id")
+  ts        DateTime @default(now())
+  stage     String
+  promptId  String   @map("prompt_id")
+  tokens    Int
+  latencyMs Int      @map("latency_ms")
+  repaired  Boolean
+  model     String
+  error     String?
+
+  @@map("llm_calls")
+}
+
+model ChatSession {
+  id        String        @id
+  agentId   String        @map("agent_id")
+  createdAt DateTime      @default(now()) @map("created_at")
+  messages  ChatMessage[]
+
+  @@map("chat_sessions")
+}
+
+model ChatMessage {
+  id        BigInt      @id @default(autoincrement())
+  sessionId String      @map("session_id")
+  role      String
+  content   Json
+  createdAt DateTime    @default(now()) @map("created_at")
+  session   ChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@map("chat_messages")
+}

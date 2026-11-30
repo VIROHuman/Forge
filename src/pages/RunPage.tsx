@@ -1,0 +1,205 @@
+import { api, STAGE_LABEL, type Stage } from '@/api'
+import { ChatPanel } from '@/components/chat/ChatPanel'
+import { StatusBadge } from '@/components/status/StatusBadge'
+import { ErrorState } from '@/components/status/EmptyState'
+import { Button } from '@/components/ui/button'
+import { Progress } from '@/components/ui/progress'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useRunEvents } from '@/hooks/useRunEvents'
+import { elapsed } from '@/lib/utils'
+import { AgentTab } from '@/pages/run/AgentTab'
+import { ActivityLog } from '@/pages/run/ActivityLog'
+import { ClarifyWizard } from '@/pages/run/ClarifyWizard'
+import { EvalTab } from '@/pages/run/EvalTab'
+import { GroundabilityTab } from '@/pages/run/GroundabilityTab'
+import { IterationsTab } from '@/pages/run/IterationsTab'
+import { OverviewTab } from '@/pages/run/OverviewTab'
+import { ReportTab } from '@/pages/run/ReportTab'
+import { RequirementsTab } from '@/pages/run/RequirementsTab'
+import { StageStepper } from '@/pages/run/StageStepper'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+import { useParams } from 'react-router-dom'
+import { notify } from '@/lib/notify'
+
+const TAB_FOR_STAGE: Record<Stage, string> = {
+  intake: 'overview',
+  clarify: 'overview',
+  requirements: 'requirements',
+  groundability: 'groundability',
+  generation: 'agent',
+  evalgen: 'evals',
+  baseline: 'iterations',
+  iteration: 'iterations',
+  report: 'report',
+}
+
+export function RunPage() {
+  const { id = '' } = useParams()
+  const qc = useQueryClient()
+  const run = useQuery({
+    queryKey: ['run', id],
+    queryFn: () => api().getRun(id),
+    refetchInterval: (q) => {
+      const s = q.state.data?.summary.status
+      return s === 'running' || s === 'queued' ? 1500 : 4000
+    },
+  })
+  const questions = useQuery({
+    queryKey: ['questions', id],
+    queryFn: () => api().getQuestions(id),
+    enabled: run.data?.summary.status === 'awaiting_answers',
+  })
+  const agents = useQuery({ queryKey: ['agents'], queryFn: () => api().listAgents() })
+  const { events, paused, setPaused, connected } = useRunEvents(id)
+  const [tab, setTab] = useState('overview')
+  const [now, setNow] = useState(Date.now())
+
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [])
+
+  if (run.isLoading) {
+    return (
+      <div className="space-y-3">
+        <Skeleton className="h-10" />
+        <Skeleton className="h-24" />
+        <Skeleton className="h-64" />
+      </div>
+    )
+  }
+  if (run.isError || !run.data) {
+    return <ErrorState message="Could not load this run." onRetry={() => run.refetch()} />
+  }
+
+  const { summary, docs } = run.data
+  const live = summary.status === 'running' || summary.status === 'queued'
+  const tokensUsed = events.reduce((n, e) => n + (typeof e.data?.tokens === 'number' ? e.data.tokens : 0), 0)
+  const tokenLimit = 120000
+  const tokenPct = Math.min(100, (tokensUsed || (summary.finalScore ? 70 : 15)) )
+
+  function scrollTo(stage: Stage) {
+    setTab(TAB_FOR_STAGE[stage])
+    document.getElementById(`panel-${TAB_FOR_STAGE[stage]}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  async function cancel() {
+    try {
+      await api().cancelRun(id)
+      notify.info('Cancel requested.')
+      qc.invalidateQueries({ queryKey: ['run', id] })
+    } catch (e) {
+      notify.error(e, 'Could not cancel')
+    }
+  }
+
+  async function downloadZip() {
+    try {
+      const blob = await api().downloadArtifacts(id)
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${id}-artifacts.zip`
+      a.click()
+      URL.revokeObjectURL(url)
+    } catch (e) {
+      notify.error(e, 'Download failed')
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-semibold">{summary.name}</h1>
+            <StatusBadge status={summary.status} />
+            {summary.isDemo ? (
+              <span className="rounded-md bg-muted px-1.5 py-0.5 text-[10px] uppercase" data-testid="badge-demo">
+                Demo
+              </span>
+            ) : null}
+          </div>
+          <p className="text-sm text-muted-foreground">
+            {STAGE_LABEL[summary.currentStage]} · elapsed {elapsed(summary.createdAt, now)}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {live ? (
+            <Button variant="outline" onClick={cancel} data-testid="cancel-run">
+              Cancel
+            </Button>
+          ) : null}
+          <Button variant="outline" onClick={downloadZip} data-testid="download-artifacts">
+            Download artifacts (.zip)
+          </Button>
+        </div>
+      </div>
+      <div className="space-y-1">
+        <div className="flex justify-between text-xs text-muted-foreground">
+          <span>Token budget</span>
+          <span data-testid="budget-meter">
+            {tokensUsed ? `${tokensUsed.toLocaleString()} used` : 'estimated'} / {tokenLimit.toLocaleString()}
+          </span>
+        </div>
+        <Progress value={tokenPct} />
+      </div>
+
+      <StageStepper current={summary.currentStage} status={summary.status} onSelect={scrollTo} />
+      <ActivityLog events={events} paused={paused} onTogglePause={() => setPaused((p) => !p)} connected={connected} />
+
+      <div id="panel-tabs">
+        <Tabs value={tab} onValueChange={setTab}>
+          <TabsList data-testid="run-tabs">
+            <TabsTrigger value="overview">Overview</TabsTrigger>
+            <TabsTrigger value="requirements">Requirements</TabsTrigger>
+            <TabsTrigger value="groundability">Groundability</TabsTrigger>
+            <TabsTrigger value="agent">Agent</TabsTrigger>
+            <TabsTrigger value="evals">Eval set</TabsTrigger>
+            <TabsTrigger value="iterations">Iterations</TabsTrigger>
+            <TabsTrigger value="report">Report</TabsTrigger>
+            <TabsTrigger value="chat">Chat</TabsTrigger>
+          </TabsList>
+          <TabsContent value="overview" id="panel-overview">
+            <OverviewTab summary={summary} docs={docs} />
+          </TabsContent>
+          <TabsContent value="requirements" id="panel-requirements">
+            <RequirementsTab runId={id} awaiting={summary.status === 'awaiting_approval'} />
+          </TabsContent>
+          <TabsContent value="groundability" id="panel-groundability">
+            <GroundabilityTab runId={id} blocked={summary.status === 'blocked'} />
+          </TabsContent>
+          <TabsContent value="agent" id="panel-agent">
+            <AgentTab runId={id} />
+          </TabsContent>
+          <TabsContent value="evals" id="panel-evals">
+            <EvalTab runId={id} />
+          </TabsContent>
+          <TabsContent value="iterations" id="panel-iterations">
+            <IterationsTab runId={id} />
+          </TabsContent>
+          <TabsContent value="report" id="panel-report">
+            <ReportTab runId={id} />
+          </TabsContent>
+          <TabsContent value="chat" id="panel-chat">
+            <ChatPanel
+              agents={(agents.data ?? []).filter((a) => a.id === summary.agentId || !summary.agentId)}
+              initialAgentId={summary.agentId}
+            />
+          </TabsContent>
+        </Tabs>
+      </div>
+
+      <ClarifyWizard
+        runId={id}
+        questions={questions.data ?? []}
+        open={summary.status === 'awaiting_answers' && (questions.data?.length ?? 0) > 0}
+        onDone={() => {
+          qc.invalidateQueries({ queryKey: ['run', id] })
+        }}
+      />
+    </div>
+  )
+}

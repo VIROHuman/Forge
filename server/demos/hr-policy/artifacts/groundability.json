@@ -1,0 +1,9 @@
+{
+  "verdict": "warn",
+  "summary": "Leave, overtime, hybrid working and expenses are grounded. Payroll / salary banding is not in the corpus and was moved to refusals.",
+  "items": [
+    {"topic":"Annual leave entitlement and booking notice","status":"supported","score":0.91,"evidence":[{"doc":"shore_leave_policy.md","snippet":"Full-time shore staff accrue 25 days of annual leave plus 8 public holidays."}],"decision":"keep","note":"Direct clause match."},
+    {"topic":"Overtime and TOIL","status":"supported","score":0.88,"evidence":[{"doc":"overtime_and_expenses.md","snippet":"Where TOIL is agreed before the extra hours, time is recovered at 1.0×."}],"decision":"keep","note":"ok"},
+    {"topic":"Payroll amounts, salary bands","status":"unsupported","score":0.08,"evidence":[{"doc":"shore_leave_policy.md","snippet":"Salary bands and payroll calendars are held by Reward."}],"decision":"moved_to_refuse","note":"Guard flagged an unsupported payroll topic."}
+  ]
+}

@@ -1,0 +1,166 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import type { ZodType } from 'zod'
+import { config } from '../config.js'
+import type { Stage } from '../types.js'
+import { extractFirstJson } from './extractJson.js'
+import { createLiveClient, type ChatMessage, type LlmClient } from './client.js'
+import { BudgetExceeded, type RunBudget } from './budget.js'
+
+export interface CallLog {
+  ts: string
+  stage: Stage
+  promptId: string
+  tokens: number
+  latencyMs: number
+  repaired: boolean
+  model: string
+  error?: string
+}
+
+let client: LlmClient | undefined
+const logs = new Map<string, CallLog[]>()
+
+export function getLlm(): LlmClient {
+  if (!client) client = createLiveClient()
+  return client
+}
+
+export function setLlm(c: LlmClient) {
+  client = c
+}
+
+export function resetLlm() {
+  client = undefined
+}
+
+export function renderPrompt(promptId: string, vars: Record<string, string>) {
+  const file = path.join(config.promptsDir, `${promptId}.md`)
+  if (!fs.existsSync(file)) throw new Error(`Missing prompt ${promptId}`)
+  let text = fs.readFileSync(file, 'utf8')
+  for (const [k, v] of Object.entries(vars)) {
+    text = text.replaceAll(`{{${k}}}`, v)
+  }
+  return text
+}
+
+export function llmLogs(runId: string) {
+  return logs.get(runId) ?? []
+}
+
+function pushLog(runId: string | undefined, log: CallLog) {
+  if (!runId) return
+  const list = logs.get(runId) ?? []
+  list.push(log)
+  logs.set(runId, list)
+}
+
+export async function generateJson<T>(
+  promptId: string,
+  vars: Record<string, string>,
+  schema: ZodType<T>,
+  opts: {
+    runId?: string
+    stage?: Stage
+    budget?: RunBudget
+    model?: string
+    temperature?: number
+    maxRepair?: number
+  } = {},
+): Promise<{ data: T; repaired: boolean; tokens: number; latencyMs: number }> {
+  const prompt = renderPrompt(promptId, vars)
+  const model = opts.model ?? config.genModel
+  const maxRepair = opts.maxRepair ?? 2
+  const messages: ChatMessage[] = [
+    {
+      role: 'system',
+      content: 'Return ONE JSON object only. No markdown, no commentary. Small models: keep keys exact.',
+    },
+    { role: 'user', content: `PROMPT_ID=${promptId}\n\n${prompt}` },
+  ]
+
+  let repaired = false
+  let tokens = 0
+  let latencyMs = 0
+  let lastErr = 'unknown'
+
+  for (let attempt = 0; attempt <= maxRepair; attempt++) {
+    opts.budget?.assert()
+    const t0 = Date.now()
+    let text = ''
+    try {
+      const res = await getLlm().chat(messages, { model, temperature: opts.temperature ?? 0, json: true })
+      text = res.text
+      tokens += res.tokens
+      latencyMs += res.latencyMs
+      opts.budget?.add(res.tokens)
+    } catch (e) {
+      if (e instanceof BudgetExceeded) throw e
+      lastErr = e instanceof Error ? e.message : String(e)
+      latencyMs += Date.now() - t0
+      continue
+    }
+
+    try {
+      const parsed = JSON.parse(extractFirstJson(text))
+      const data = schema.parse(parsed)
+      pushLog(opts.runId, {
+        ts: new Date().toISOString(),
+        stage: opts.stage ?? 'intake',
+        promptId,
+        tokens,
+        latencyMs,
+        repaired,
+        model,
+      })
+      return { data, repaired, tokens, latencyMs }
+    } catch (e) {
+      lastErr = e instanceof Error ? e.message : String(e)
+      repaired = true
+      messages.push({ role: 'assistant', content: text.slice(0, 4000) })
+      messages.push({
+        role: 'user',
+        content: `Your output failed validation:\n${lastErr}\nReturn corrected JSON only that matches the schema.`,
+      })
+    }
+  }
+
+  pushLog(opts.runId, {
+    ts: new Date().toISOString(),
+    stage: opts.stage ?? 'intake',
+    promptId,
+    tokens,
+    latencyMs,
+    repaired: true,
+    model,
+    error: lastErr,
+  })
+  throw new Error(`generateJson(${promptId}) failed: ${lastErr}`)
+}
+
+export async function generateText(
+  promptId: string,
+  vars: Record<string, string>,
+  opts: { runId?: string; stage?: Stage; budget?: RunBudget; model?: string } = {},
+) {
+  const prompt = renderPrompt(promptId, vars)
+  opts.budget?.assert()
+  const res = await getLlm().chat(
+    [
+      { role: 'system', content: 'Be concise. Use only the supplied context.' },
+      { role: 'user', content: prompt },
+    ],
+    { model: opts.model ?? config.genModel, temperature: 0.1 },
+  )
+  opts.budget?.add(res.tokens)
+  pushLog(opts.runId, {
+    ts: new Date().toISOString(),
+    stage: opts.stage ?? 'generation',
+    promptId,
+    tokens: res.tokens,
+    latencyMs: res.latencyMs,
+    repaired: false,
+    model: opts.model ?? config.genModel,
+  })
+  return res.text
+}

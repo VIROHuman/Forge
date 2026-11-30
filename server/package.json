@@ -1,0 +1,51 @@
+{
+  "name": "forgeai-server",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "postinstall": "prisma generate",
+    "start": "tsx src/index.ts",
+    "dev": "tsx watch src/index.ts",
+    "forge": "tsx src/cli/forge.ts",
+    "chat": "tsx src/cli/chat.ts",
+    "demo:hr": "tsx src/cli/forge.ts --demo hr-policy --unattended",
+    "demo:spares": "tsx src/cli/forge.ts --demo ship-spares --unattended",
+    "demo:all": "npm run demo:hr && npm run demo:spares",
+    "smoke:unseen": "tsx src/cli/forge.ts --brief-file demos/it-helpdesk/brief.txt --docs demos/it-helpdesk/docs --unattended --name it-helpdesk-smoke",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "prisma:generate": "prisma generate",
+    "prisma:push": "prisma db push"
+  },
+  "dependencies": {
+    "archiver": "^8.0.0",
+    "cors": "^2.8.6",
+    "csv-parse": "^7.0.3",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.5",
+    "helmet": "^8.3.0",
+    "mammoth": "^1.13.0",
+    "multer": "^2.5.0",
+    "nanoid": "^6.0.2",
+    "pdf-parse": "^2.4.5",
+    "pg": "^8.23.1",
+    "@prisma/client": "^6.19.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/archiver": "^8.0.0",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
+    "@types/supertest": "^7.2.1",
+    "supertest": "^7.3.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "prisma": "^6.19.0",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "id": "agent-hr-shore",
+  "version": 3,
+  "name": "HR policy assistant for shore staff",
+  "systemPrompt": "## role\nYou are an HR policy assistant for shore-based staff at Harbourline Marine.\n\n## scope\nLeave, overtime, hybrid working, expenses, conduct. Not payroll or crew contracts.\n\n## grounding\nCite filename and quote. Never guess. Known gaps: payroll/salary bands — say you do not have them.\n\n## refusals\nRefuse payroll, salary bands, crew contracts, legal/medical advice, PII.\n\n## output\nJSON {answer, citations, refused, refusalReason, confidence}.",
+  "promptSections": {
+    "role": "You are an HR policy assistant for shore-based staff at Harbourline Marine.",
+    "scope": "Leave, overtime, hybrid working, expenses, conduct. Not payroll or crew contracts.",
+    "tone": "Plain and precise.",
+    "grounding": "Cite filename and quote. Never guess.",
+    "citations": "Every non-refusal needs a quote span.",
+    "refusals": "Refuse payroll, salary bands, crew contracts, legal/medical advice. Known gap: payroll.",
+    "output": "JSON {answer, citations, refused, refusalReason, confidence}."
+  },
+  "model": "qwen2.5:7b-instruct",
+  "chunking": { "strategy": "recursive", "size": 800, "overlap": 120 },
+  "retrieval": { "topK": 8, "mode": "hybrid", "minScore": 0.22, "hybridAlpha": 0.55, "queryRewrite": false },
+  "tools": [{ "name": "current_date", "justification": "Leave notice windows are date-relative." }],
+  "rejectedTools": [
+    { "name": "csv_lookup", "reason": "No CSV in the folder." },
+    { "name": "calculator", "reason": "No must-answer topic requires arithmetic." },
+    { "name": "http_api", "reason": "Brief does not mention weather/forecast/live external data." }
+  ],
+  "outputContract": { "schema": { "type": "object" }, "requireCitations": true },
+  "refusalPolicy": { "message": "I can only answer from the shore HR documents.", "topics": ["payroll", "salary bands", "crew contracts", "legal advice"] }
+}

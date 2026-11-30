@@ -1,0 +1,1 @@
+Build an assistant that answers Harbourline Marine shore-staff questions on annual leave, sick leave, overtime/TOIL, hybrid working, travel expenses, and the code of conduct from the uploaded HR policies. It must refuse payroll amounts, salary bands, and crew (seafarer) contracts. Cite the clause every time.

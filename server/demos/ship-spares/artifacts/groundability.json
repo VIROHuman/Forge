@@ -1,0 +1,8 @@
+{
+  "verdict": "ok",
+  "summary": "Catalog, lead times, and SOP thresholds are grounded. Weather/routing is out of corpus and refused. http_api rejected.",
+  "items": [
+    {"topic":"Part number lookup","status":"supported","score":0.97,"evidence":[{"doc":"parts_catalog.csv","snippet":"SP-4412-B,impeller seawater pump stainless"}],"decision":"keep","note":"csv_lookup attached."},
+    {"topic":"Weather routing for delivery","status":"unsupported","score":0.02,"evidence":[],"decision":"moved_to_refuse","note":"http_api rejected."}
+  ]
+}
